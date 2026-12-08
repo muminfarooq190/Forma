@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Forma application service for an existing VPC, HTTPS ALB, ECS cluster and PostgreSQL database
+Parameters:
+  Cluster:
+    Type: String
+  Image:
+    Type: String
+    Description: ECR image URI including immutable digest
+  ExecutionRole:
+    Type: String
+    Description: Role ARN for pulling images, logging and reading the database secret
+  DatabaseSecret:
+    Type: String
+    Description: Secrets Manager ARN holding a PostgreSQL URL as plain text
+  PrivateSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup::Id
+  TargetGroup:
+    Type: String
+    Description: IP target group ARN with health check path /api/health
+Resources:
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      ExecutionRoleArn: !Ref ExecutionRole
+      ContainerDefinitions:
+        - Name: api
+          Image: !Ref Image
+          Essential: true
+          Command: [node, dist/main.js]
+          Secrets:
+            - Name: DATABASE_URL
+              ValueFrom: !Ref DatabaseSecret
+          HealthCheck:
+            Command: [CMD, node, -e, "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1))"]
+            Interval: 15
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 30
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: forma
+        - Name: web
+          Image: !Ref Image
+          Essential: true
+          DependsOn:
+            - ContainerName: api
+              Condition: HEALTHY
+          PortMappings:
+            - ContainerPort: 3000
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: forma
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref Task
+      DesiredCount: 1
+      LaunchType: FARGATE
+      HealthCheckGracePeriodSeconds: 90
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      LoadBalancers:
+        - ContainerName: web
+          ContainerPort: 3000
+          TargetGroupArn: !Ref TargetGroup
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups: [!Ref SecurityGroup]
+          Subnets: !Ref PrivateSubnets

@@ -1,0 +1,305 @@
+import "reflect-metadata";
+import { NestFactory } from "@nestjs/core";
+import {
+  Controller,
+  Module,
+  Get,
+  Post,
+  Req,
+  Res,
+  Body,
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+  HttpException,
+} from "@nestjs/common";
+import { Pool, types } from "pg";
+import { PGlite } from "@electric-sql/pglite";
+import { readFileSync } from "node:fs";
+import { scrypt, randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { seed } from "./seed";
+const env = process.env;
+types.setTypeParser(1082, (s) => s);
+const pool = env.DATABASE_URL
+  ? new Pool({ connectionString: env.DATABASE_URL })
+  : null;
+if (!pool && !env.LOCAL_DB) throw Error("Set DATABASE_URL or LOCAL_DB");
+const local = pool ? null : new PGlite(env.LOCAL_DB);
+type Query = (sql: string, args?: any[]) => Promise<any[]>;
+const q: Query = async (sql, args = []) =>
+  (await (pool ? pool.query(sql, args) : local!.query(sql, args))).rows;
+async function transaction(fn: (run: Query) => Promise<any>) {
+  if (local)
+    return local.transaction((tx) =>
+      fn(async (s, a) => (await tx.query(s, a)).rows),
+    );
+  const c = await pool!.connect();
+  try {
+    await c.query("BEGIN");
+    const result = await fn(async (s, a) => (await c.query(s, a)).rows);
+    await c.query("COMMIT");
+    return result;
+  } catch (e) {
+    await c.query("ROLLBACK");
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const token = (req: any) =>
+  hash(req.headers.cookie?.match(/(?:^|; *)forma=([a-f0-9]+)/)?.[1] || "");
+const derive = promisify(scrypt);
+const name = z.string().trim().min(1).max(120),
+  email = z.string().trim().toLowerCase().email().max(254),
+  id = z.string().uuid(),
+  amount = z.number().int().positive().max(2_000_000_000);
+const auth = z.object({
+  email,
+  password: z.string().min(12).max(128),
+  name: name.optional(),
+});
+const actions = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("client"), name, contact: name, email }),
+  z.object({ type: z.literal("deal"), client: id, title: name, amount }),
+  z.object({
+    type: z.literal("stage"),
+    id,
+    stage: z.enum(["Lead", "Qualified", "Proposal", "Won", "Lost"]),
+  }),
+  z.object({
+    type: z.literal("invoice"),
+    client: id,
+    deal: id.optional(),
+    due: z.iso.date(),
+    tax: z.number().int().min(0).max(10000),
+    items: z
+      .array(
+        z.object({
+          description: name,
+          qty: z.number().int().positive().max(10000),
+          rate: amount,
+        }),
+      )
+      .min(1)
+      .max(50),
+  }),
+  z.object({ type: z.literal("payment"), invoice: id, id, amount }),
+]);
+async function user(req: any) {
+  const [w] = await q(
+    "select w.id,w.name,w.email from workspace w join sessions s on w.id=s.tenant where s.digest=$1 and expires>now()",
+    [token(req)],
+  );
+  if (!w) throw new UnauthorizedException("Sign in to continue");
+  return w;
+}
+const bad = (s: string): never => {
+  throw new BadRequestException(s);
+};
+const limits = new Map<string, number>();
+setInterval(() => limits.clear(), 60000).unref();
+@Controller("api")
+class Api {
+  @Get("health") async health() {
+    await q("select 1");
+    return { ok: true };
+  }
+  @Post("session") async login(
+    @Req() req: any,
+    @Body() b: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const count = (limits.get(req.ip) || 0) + 1;
+    limits.set(req.ip, count);
+    if (count > 30) throw new HttpException("Try again in a minute", 429);
+    const parsed = auth.safeParse(b);
+    if (!parsed.success)
+      return bad("Use a valid email and at least 12 password characters");
+    const { email, password, name } = parsed.data;
+    let [w] = await q("select id,password from workspace where email=$1", [
+      email,
+    ]);
+    const salt = w?.password.split(".")[0] || randomBytes(16).toString("hex");
+    const key = (await derive(password, salt, 64)) as Buffer;
+    if (name) {
+      if (w) throw new ConflictException("Account already exists");
+      [w] = await q(
+        "insert into workspace(name,email,password) values($1,$2,$3) on conflict do nothing returning id",
+        [name, email, salt + "." + key.toString("hex")],
+      );
+      if (!w) throw new ConflictException("Account already exists");
+    } else if (
+      !w ||
+      !timingSafeEqual(key, Buffer.from(w.password.split(".")[1], "hex"))
+    )
+      throw new UnauthorizedException("Invalid credentials");
+    const raw = randomBytes(32).toString("hex");
+    await q("insert into sessions values($1,$2,now()+interval '12 hours')", [
+      hash(raw),
+      w.id,
+    ]);
+    res.cookie("forma", raw, {
+      httpOnly: true,
+      sameSite: "strict",
+      secure: env.INSECURE_LOCAL !== "1",
+      maxAge: 43200000,
+      path: "/",
+    });
+    return { ok: true };
+  }
+  @Post("logout") async logout(
+    @Req() req: any,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    await q("delete from sessions where digest=$1", [token(req)]);
+    res.clearCookie("forma");
+    return { ok: true };
+  }
+  @Get("workspace") async data(@Req() req: any) {
+    const w = await user(req),
+      a = [w.id];
+    return {
+      workspace: w,
+      clients: await q(
+        "select id,name,contact,email from clients where tenant=$1 order by created desc",
+        a,
+      ),
+      deals: await q(
+        "select id,client,title,stage,amount from deals where tenant=$1 order by created desc",
+        a,
+      ),
+      invoices: await q(
+        "select id,number,client,deal,items,tax,total,issued::text,due::text from invoices where tenant=$1 order by issued desc,number desc",
+        a,
+      ),
+      payments: await q(
+        "select id,invoice,amount,created from payments where tenant=$1 order by created desc",
+        a,
+      ),
+    };
+  }
+  @Post("action") async action(@Req() req: any, @Body() body: any) {
+    const t = (await user(req)).id;
+    const parsed = actions.safeParse(body);
+    if (!parsed.success) return bad("Check the fields, dates and amounts");
+    const b = parsed.data;
+    try {
+      return await transaction(async (run) => {
+        let rows: any[] = [];
+        switch (b.type) {
+          case "client":
+            rows = await run(
+              "insert into clients(tenant,name,contact,email) values($1,$2,$3,$4) returning id",
+              [t, b.name, b.contact, b.email],
+            );
+            break;
+          case "deal":
+            rows = await run(
+              "insert into deals(tenant,client,title,amount,stage) values($1,$2,$3,$4,'Lead') returning id",
+              [t, b.client, b.title, b.amount],
+            );
+            break;
+          case "stage":
+            await run(
+              "select id from deals where tenant=$1 and id=$2 for update",
+              [t, b.id],
+            );
+            if (
+              (
+                await run(
+                  "select id from invoices where tenant=$1 and deal=$2",
+                  [t, b.id],
+                )
+              ).length
+            )
+              return bad("Invoiced deals are locked");
+            rows = await run(
+              "update deals set stage=$3 where tenant=$1 and id=$2 returning id",
+              [t, b.id, b.stage],
+            );
+            break;
+          case "invoice": {
+            if (
+              b.deal &&
+              !(
+                await run(
+                  "select id from deals where tenant=$1 and id=$2 and client=$3 and stage='Won' for update",
+                  [t, b.deal, b.client],
+                )
+              ).length
+            )
+              return bad("Select a won deal for this customer");
+            const sub = b.items.reduce((sum, i) => sum + i.rate * i.qty, 0);
+            const total = sub + Math.round((sub * b.tax) / 10000);
+            if (!amount.safeParse(total).success)
+              return bad("Maximum invoice is $20 million");
+            rows = await run(
+              "insert into invoices(tenant,client,deal,items,tax,total,due) values($1,$2,$3,$4,$5,$6,$7) returning id",
+              [
+                t,
+                b.client,
+                b.deal ?? null,
+                JSON.stringify(b.items),
+                b.tax,
+                total,
+                b.due,
+              ],
+            );
+            break;
+          }
+          case "payment": {
+            const [inv] = await run(
+              "select total from invoices where tenant=$1 and id=$2 for update",
+              [t, b.invoice],
+            );
+            if (!inv) return bad("Unknown invoice");
+            const [prev] = await run(
+              "select invoice,amount from payments where tenant=$1 and id=$2",
+              [t, b.id],
+            );
+            if (prev && prev.invoice === b.invoice && prev.amount === b.amount)
+              return { id: b.id };
+            const [p] = await run(
+              "select coalesce(sum(amount),0)::int as paid from payments where tenant=$1 and invoice=$2",
+              [t, b.invoice],
+            );
+            if (p.paid + b.amount > inv.total)
+              return bad("Payment exceeds balance");
+            rows = await run(
+              "insert into payments(tenant,invoice,id,amount) values($1,$2,$3,$4) returning id",
+              [t, b.invoice, b.id, b.amount],
+            );
+            break;
+          }
+        }
+        if (!rows.length) return bad("Record unavailable");
+        return rows[0];
+      });
+    } catch (e: any) {
+      if (e.code === "23505")
+        throw new ConflictException("Duplicate email, invoice or payment");
+      if (e.code === "23503") return bad("Record unavailable");
+      throw e;
+    }
+  }
+}
+@Module({ controllers: [Api] })
+class App {}
+async function start() {
+  const sql = readFileSync("api/schema.sql", "utf8");
+  if (local) await local.exec(sql);
+  else await pool!.query(sql);
+  if (env.SEED_DEMO === "1") await transaction(seed);
+  const app = await NestFactory.create(App);
+  app.use((req: any, res: any, next: any) => {
+    res.set("Cache-Control", "no-store");
+    if (req.method === "POST" && !req.is("application/json"))
+      return res.sendStatus(415);
+    next();
+  });
+  await app.listen(4000, env.API_HOST || "127.0.0.1");
+}
+start();

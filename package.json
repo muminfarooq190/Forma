@@ -1,0 +1,30 @@
+{
+  "name": "forma",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p api && next build web --webpack",
+    "start": "next start web",
+    "api": "node dist/main.js",
+    "test": "node --test test.cjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/platform-express": "^11.2.12",
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "lucide-react": "^1.89.0",
+    "next": "^16.5.1",
+    "pg": "^8.23.1",
+    "prettier": "^3.10.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  }
+}
