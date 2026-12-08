@@ -1,7 +1,9 @@
 "use client";
+import { Customers, Tasks, Board } from "./crm";
 import { Team, Activity } from "./team";
 import { useState, useEffect, useRef } from "react";
 import {
+  ListChecks,
   UsersRound,
   History,
   LayoutGrid,
@@ -28,6 +30,7 @@ const nav = {
   Overview: LayoutGrid,
   Customers: Users,
   Pipeline: Columns3,
+  Tasks: ListChecks,
   Invoices: ReceiptText,
   Payments: Wallet,
   Team: UsersRound,
@@ -282,6 +285,7 @@ function Lines({ items, set }) {
 }
 export default function Home() {
   const [code, join] = useState("");
+  const [selected, selectClient] = useState(null);
   const [data, set] = useState(),
     [page, change] = useState("Overview"),
     [modal, show] = useState(""),
@@ -309,6 +313,7 @@ export default function Home() {
     });
   }, []);
   function go(p) {
+    selectClient(null);
     change(p);
     find("");
     select("All");
@@ -473,6 +478,38 @@ export default function Home() {
     v = invoice(record?.id);
   const matches = (...a) =>
     a.join(" ").toLowerCase().includes(search.toLowerCase());
+  function customer(id) {
+    go("Customers");
+    selectClient(id);
+  }
+  const crm = (body, done) =>
+    run(async () => {
+      await api("crm", body);
+      await refresh();
+      done?.();
+    });
+  const ctx = {
+    data,
+    api,
+    search,
+    stages,
+    colors,
+    customer,
+    Customer,
+    money,
+    invoices,
+    sum,
+    open,
+    sales,
+    finance,
+    date,
+    day,
+    busy,
+    crm,
+    client,
+    matches,
+    mutate,
+  };
   const overview = page === "Overview";
   const list = invoices
     .filter(
@@ -495,6 +532,7 @@ export default function Home() {
         ...b,
         client: record?.client || b.client,
         type: "deal",
+        expected_close: b.expected_close || undefined,
         amount: cents(b.amount),
       });
     if (modal === "invoice")
@@ -562,6 +600,15 @@ export default function Home() {
             >
               <Icon size={18} />
               {p}
+              {p === "Tasks" && data.reminders > 0 && (
+                <span
+                  aria-hidden="true"
+                  title="Due today or overdue"
+                  className="reminders"
+                >
+                  {data.reminders}
+                </span>
+              )}
             </button>
           ))}
         <button
@@ -595,7 +642,13 @@ export default function Home() {
             <Search size={16} />
             <input
               placeholder={
-                "Search " + (overview ? "invoices" : page.toLowerCase()) + "…"
+                "Search " +
+                (selected
+                  ? "interactions"
+                  : overview
+                    ? "invoices"
+                    : page.toLowerCase()) +
+                "…"
               }
               value={search}
               onChange={(e) => find(e.target.value)}
@@ -608,12 +661,14 @@ export default function Home() {
         <article>
           <header className="heading">
             <h1>{page}</h1>
-            {canCreate && !["Team", "Activity"].includes(page) && (
-              <button className="primary" onClick={() => open(action)}>
-                <Plus size={17} />
-                New {action}
-              </button>
-            )}
+            {canCreate &&
+              !selected &&
+              !["Team", "Activity", "Tasks"].includes(page) && (
+                <button className="primary" onClick={() => open(action)}>
+                  <Plus size={17} />
+                  New {action}
+                </button>
+              )}
           </header>
           {!modal && alert}
           {owner && page === "Team" && (
@@ -724,105 +779,9 @@ export default function Home() {
               {!list.length && <p>No matching invoices.</p>}
             </section>
           )}
-          {page === "Customers" && (
-            <section>
-              {clients
-                .filter((c) => matches(c.name, c.email, c.contact))
-                .map((c) => (
-                  <div className="entry" key={c.id}>
-                    <Customer c={c} />
-                    <span>
-                      {c.contact}
-                      <small>{c.email}</small>
-                    </span>
-                    <span>
-                      {money(
-                        sum(
-                          invoices.filter((i) => i.client === c.id),
-                          "balance",
-                        ),
-                      )}{" "}
-                      due
-                    </span>
-                    {sales && (
-                      <button onClick={() => open("deal", { client: c.id })}>
-                        New deal
-                      </button>
-                    )}
-                    {finance && (
-                      <button onClick={() => open("invoice", { client: c.id })}>
-                        Invoice
-                      </button>
-                    )}
-                  </div>
-                ))}
-              {!clients.length && <p>No customers yet.</p>}
-            </section>
-          )}
-          {page === "Pipeline" && (
-            <div className="board">
-              {stages.map((s, i) => {
-                const group = deals.filter(
-                  (d) =>
-                    d.stage === s && matches(d.title, client(d.client).name),
-                );
-                return (
-                  <div key={s}>
-                    <h2>
-                      <i style={{ background: colors[i] }} />
-                      {s} · {group.length}
-                    </h2>
-                    <p>{money(sum(group, "amount"))}</p>
-                    {group.map((d) => (
-                      <section key={d.id}>
-                        <Customer c={client(d.client)} />
-                        <p>{d.title}</p>
-                        <strong>{money(d.amount)}</strong>
-                        <select
-                          aria-label={"Stage for " + d.title}
-                          disabled={
-                            !sales ||
-                            busy ||
-                            invoices.some((x) => x.deal === d.id)
-                          }
-                          value={s}
-                          onChange={(e) =>
-                            mutate({
-                              type: "stage",
-                              id: d.id,
-                              stage: e.target.value,
-                            })
-                          }
-                        >
-                          {stages.map((t) => (
-                            <option key={t}>{t}</option>
-                          ))}
-                        </select>
-                        {s === "Won" &&
-                          (finance || invoices.some((x) => x.deal === d.id)) &&
-                          (invoices.some((x) => x.deal === d.id) ? (
-                            <button
-                              onClick={() =>
-                                open(
-                                  "Invoice",
-                                  invoices.find((x) => x.deal === d.id),
-                                )
-                              }
-                            >
-                              View invoice
-                            </button>
-                          ) : (
-                            <button onClick={() => open("invoice", d)}>
-                              Create invoice
-                            </button>
-                          ))}
-                      </section>
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {page === "Customers" && <Customers ctx={ctx} selected={selected} />}
+          {page === "Tasks" && <Tasks ctx={ctx} />}
+          {page === "Pipeline" && <Board ctx={ctx} />}
           {page === "Payments" && (
             <section>
               {payments.map((p) => {
@@ -961,6 +920,12 @@ export default function Home() {
                     {modal === "deal" ? (
                       <>
                         <Field label="Deal name" name="title" />
+                        <Field
+                          label="Expected close (optional)"
+                          name="expected_close"
+                          type="date"
+                          required={false}
+                        />
                         <Field
                           label="Value ($)"
                           name="amount"

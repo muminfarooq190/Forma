@@ -1,6 +1,6 @@
 # Forma — B2B CRM and invoicing
 
-Version 0.2 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD currency, single owner per workspace, and product name are assumptions based on the title.
+Version 0.3 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD currency, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
@@ -38,6 +38,21 @@ Run `npm start` in a second terminal and open http://localhost:3000. Use DATABAS
 3. Use Print / PDF to save a copy in your browser. Record a $60 payment. Invoices will show $140 outstanding at zero tax. Payments lists the receipt. Record the remaining $140 to settle it.
 4. Filter or search invoices, then use CSV for the displayed list. Overview totals span the entire workspace. The chart groups invoices by issue month and shows the current split between collected and outstanding. Overdue is a subset of outstanding. Dates use UTC.
 
+## Sales workflow
+
+[Pipeline preview](docs/Pipeline.png) · [Customer profile preview](docs/Customer.png)
+
+- Open **Customers** and choose a company to see its contacts, open pipeline, invoice balances, payment receipts and interaction history. Use the search box inside the profile to search the history.
+- Owners and Sales can log calls, emails, meetings and notes. Logging an email only records the interaction. All workspace roles can read these entries.
+- Select **Task** in the profile to schedule a shared follow-up. The Tasks badge counts open items overdue or due today in UTC. The queue supports completing and reopening tasks. Reminders are visible in the app when data loads or refreshes. There is no automatic email delivery, push notification or individual assignment.
+- On **Pipeline**, drag a card to another column or use its stage selector on touch devices and keyboards. Invoiced deals are locked. If another user changes a stage first, refresh before retrying. Set the expected close date while creating a deal or edit it on an open card and leave the field to save.
+- The weighted forecast sums each open deal’s amount multiplied by an assumed win rate and rounded to cents. Lead uses 10%, Qualified 40% and Proposal 70%. These are illustrative assumptions, independent of historical outcomes. Won and Lost are excluded. The forecast date selector affects the summary only. The search field filters the summary and board. All dates includes unscheduled and past-due opportunities.
+- The customer directory, shared task queue and interaction history use server-side pagination. Customers and tasks can be filtered by deal stage, follow-up status and text. Stage filtering matches customers with at least one deal in that stage. The original workspace endpoint still loads complete customer, deal, invoice and payment lists for lookups and financial views.
+
+### Upgrade from 0.2
+
+Back up the database before rollout. On startup the API applies api/crm.sql, adding a nullable expected close date, the interactions table and indexes. Existing deals remain unscheduled until updated. Test against a staging copy before upgrading a large database because index creation can block writers.
+
 ## Team access and activity
 
 The workspace owner opens **Team**, enters a work email, chooses a role and creates a private link. Send the link privately to the intended recipient. Forma does not send email or verify mailbox ownership. Anyone with the link and matching address can redeem it. Links use a URL fragment, expire after 48 hours and can be used once. Reissuing a link invalidates the previous one. Each email can belong to one workspace.
@@ -45,7 +60,7 @@ The workspace owner opens **Team**, enters a work email, chooses a role and crea
 | Role | Access |
 | --- | --- |
 | Viewer | Read all workspace CRM and financial records, print invoices and export invoice CSV |
-| Sales | Viewer access plus customer creation, deal creation and stage changes |
+| Sales | Viewer access plus customer creation, deal creation, stage and close-date changes, interaction logging and shared task management |
 | Finance | Viewer access plus issuing invoices and recording payments |
 | Owner | All permissions, invitations, member management and activity history |
 
@@ -73,4 +88,4 @@ infra/fargate.yaml defines a CloudFormation ECS service, task and log group. It 
 
 ## Release boundaries
 
-This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Invoice email, payment processing, subscription billing, refunds, credit notes and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.
+This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination for the remaining workspace data, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Invoice email, payment processing, subscription billing, refunds, credit notes and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.

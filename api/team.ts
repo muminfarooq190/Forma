@@ -22,7 +22,7 @@ const command = z.discriminatedUnion("type", [
 ]);
 export function authorize(w: Actor, action: string) {
   const permitted: Record<string, string[]> = {
-    Sales: ["client", "deal", "stage"],
+    Sales: ["client", "deal", "stage", "crm"],
     Finance: ["invoice", "payment"],
   };
   if (w.role !== "Owner" && !permitted[w.role]?.includes(action))

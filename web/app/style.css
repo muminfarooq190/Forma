@@ -708,3 +708,161 @@ nav {
     flex-direction: column;
   }
 }
+.reminders {
+  margin-left: auto;
+  background: #ffe4e9;
+  padding: 2px 7px;
+  border-radius: 20px;
+  color: #a6344a;
+}
+.directory .actions {
+  align-items: end;
+}
+.directory .actions label,
+.forecast label,
+.board label {
+  font-size: 12px;
+  color: #6b7287;
+}
+.directory .actions select {
+  min-width: 110px;
+  color: #262c40;
+}
+.directory footer {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 12px;
+}
+.directory footer small {
+  margin-right: auto;
+}
+.nameBtn {
+  color: inherit;
+  text-align: left;
+  min-width: 0;
+}
+.directory .nameBtn {
+  min-width: 20%;
+  justify-content: flex-start;
+}
+.profile,
+.profileGrid,
+.profileGrid > div {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  min-width: 0;
+}
+.profileGrid {
+  grid-template-columns: 1.4fr 1fr;
+}
+.profile h2 {
+  margin: 5px 0 12px;
+  overflow-wrap: anywhere;
+}
+.profile form {
+  gap: 12px;
+}
+.profile form .actions {
+  align-items: end;
+}
+.profile textarea {
+  resize: vertical;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  font: inherit;
+  line-height: 1.5;
+  padding: 10px;
+  border-radius: 8px;
+}
+.interaction {
+  flex: 1;
+  min-width: 150px;
+  overflow-wrap: anywhere;
+}
+.interaction > div {
+  white-space: pre-wrap;
+  margin: 7px 0;
+  line-height: 1.55;
+}
+.forecast {
+  margin-bottom: 18px;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  align-items: center;
+}
+.facts strong {
+  display: block;
+  font-size: 21px;
+  letter-spacing: -0.6px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.forecast .facts {
+  margin-bottom: 14px;
+}
+.lane {
+  padding: 10px 7px;
+  min-height: 340px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: #eff1f7;
+}
+.lane > h2,
+.lane > p {
+  margin: 5px 4px;
+}
+.lane.drop {
+  background: #e5dfff;
+  border-color: var(--accent);
+}
+.lane section[draggable="true"] {
+  cursor: grab;
+}
+.lane input {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px;
+}
+.lane label {
+  margin-top: 9px;
+}
+.lane header svg {
+  color: #9da3b6;
+  flex: none;
+}
+.board {
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(195px, 1fr));
+}
+.board section {
+  padding: 12px;
+}
+@media (max-width: 860px) {
+  .profileGrid {
+    grid-template-columns: 1fr;
+  }
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .facts strong {
+    font-size: 17px;
+  }
+  .directory .entry {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .directory .actions {
+    gap: 8px;
+  }
+  .directory .actions select {
+    min-width: 0;
+  }
+  .profile header {
+    flex-wrap: wrap;
+  }
+}

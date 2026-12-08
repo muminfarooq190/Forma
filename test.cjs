@@ -118,13 +118,22 @@ test("workspace isolation and invoice ledger", async (t) => {
       const id = (await state()).members.find((m) => m.email === email).id;
       await call("team", member, invite, 403);
       await call("team", b, { type: "role", id, role: "Viewer" }, 400);
+      const note = {
+        type: "interaction",
+        kind: "Note",
+        body: "Internal handoff",
+        client,
+      };
+      await call("crm", member, note);
       await call("action", member, sale);
       await call("action", member, bill, 403);
       await call("action", member, pay, 403);
       await team({ type: "role", id, role: "Viewer" });
+      await call("crm", member, note, 403);
       await call("action", member, sale, 403);
       await call("action", member, bill, 403);
       await team({ type: "role", id, role: "Finance" });
+      await call("crm", member, note, 403);
       await call("action", member, sale, 403);
       const direct = await call("action", member, { ...bill, deal: undefined });
       await call("action", member, {
@@ -149,6 +158,97 @@ test("workspace isolation and invoice ledger", async (t) => {
       assert.equal((await call("workspace", b)).activity.length, 0);
     },
   );
+  await t.test(
+    "CRM paging, filters, reminders, tenant boundaries and stage concurrency",
+    async () => {
+      const read = (query, cookie = a) => call("crm?" + query, cookie);
+      const note = {
+        type: "interaction",
+        kind: "Call",
+        client,
+        body: "Discuss renewal",
+      };
+      const task = {
+        type: "task",
+        client,
+        body: "Send quote",
+        due: "2001-02-01",
+      };
+      await call("crm", b, note, 409);
+      await call("crm", a, { ...task, due: "2028-02-30" }, 400);
+      await call("crm", a, { ...note, body: "  " }, 400);
+      await call("crm", a, note);
+      const { id } = await call("crm", a, task);
+      assert.equal((await read("view=history&client=" + client, b)).total, 0);
+      assert.equal((await read("view=tasks", b)).total, 0);
+      assert.equal(
+        (await read("view=history&client=" + client + "&size=1&page=2")).rows[0]
+          .body,
+        note.body,
+      );
+      assert.equal(
+        (await read("view=tasks&status=Overdue&search=QUOTE")).rows[0].id,
+        id,
+      );
+      assert.equal(
+        (await read("view=customers&stage=Won&status=Overdue")).rows[0].next,
+        task.due,
+      );
+      assert.equal((await call("workspace", a)).reminders, 1);
+      const change = { type: "complete", id, done: true };
+      await call("crm", b, change, 409);
+      await call("crm", a, change);
+      await call("crm", a, change, 409);
+      assert.equal((await read("view=tasks&status=Open")).total, 0);
+      assert.equal((await read("view=tasks&status=Completed")).total, 1);
+      assert.equal((await call("workspace", a)).reminders, 0);
+      await call("crm", a, { ...change, done: false });
+      assert.equal((await read("view=tasks&status=Open")).total, 1);
+      await call("crm?view=customers&size=51", a, undefined, 400);
+      await call("crm?view=history", a, undefined, 400);
+      const customer = await action({
+        type: "client",
+        name: "B",
+        email: "second@example.org",
+        contact: "K",
+      });
+      assert.equal(
+        (await read("view=customers&page=2&size=1")).rows[0].id,
+        client,
+      );
+      const sale2 = await action({
+        ...sale,
+        client: customer.id,
+        expected_close: "2030-04-10",
+      });
+      const schedule = { type: "schedule", id: sale2.id, date: "2030-05-11" };
+      await call("crm", b, schedule, 409);
+      await call("crm", a, schedule);
+      assert.equal(
+        (await call("workspace", a)).deals.find((x) => x.id === sale2.id)
+          .expected_close,
+        schedule.date,
+      );
+      await action({
+        type: "stage",
+        id: sale2.id,
+        previous: "Lead",
+        stage: "Qualified",
+      });
+      await action(
+        { type: "stage", id: sale2.id, previous: "Lead", stage: "Lost" },
+        400,
+      );
+      assert.equal(
+        (await read("view=customers&stage=Qualified")).rows[0].id,
+        customer.id,
+      );
+      assert.equal(
+        (await read("view=customers&stage=Qualified&status=Open")).total,
+        0,
+      );
+    },
+  );
   await call("logout", a, {});
   await call("workspace", a, undefined, 401);
 });
@@ -163,7 +263,9 @@ test("upgrade preserves existing owners and sessions on repeated startup", async
  insert into sessions select 'fixture',id,now()+interval '1 hour' from workspace;`);
     const migration = readFileSync("api/team.sql", "utf8");
     await db.exec(migration);
+    await db.exec(readFileSync("api/crm.sql", "utf8"));
     await db.exec(migration);
+    await db.exec(readFileSync("api/crm.sql", "utf8"));
     const { rows } = await db.query(
       "select a.role,w.password from sessions s join accounts a on a.tenant=s.tenant and a.id=s.account_id join workspace w on w.id=a.tenant where digest='fixture'",
     );

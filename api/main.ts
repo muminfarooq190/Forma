@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { readCrm, writeCrm } from "./crm";
 import { NestFactory } from "@nestjs/core";
 import {
   Controller,
@@ -68,9 +69,18 @@ const auth = z.object({
 });
 const actions = z.discriminatedUnion("type", [
   z.object({ type: z.literal("client"), name, contact: name, email }),
-  z.object({ type: z.literal("deal"), client: id, title: name, amount }),
+  z.object({
+    type: z.literal("deal"),
+    client: id,
+    title: name,
+    amount,
+    expected_close: z.iso.date().optional(),
+  }),
   z.object({
     type: z.literal("stage"),
+    previous: z
+      .enum(["Lead", "Qualified", "Proposal", "Won", "Lost"])
+      .optional(),
     id,
     stage: z.enum(["Lead", "Qualified", "Proposal", "Won", "Lost"]),
   }),
@@ -187,11 +197,25 @@ class Api {
       manage(run, await user(req, run, true), body),
     );
   }
+  @Get("crm") async list(@Req() req: any) {
+    return readCrm(q, await user(req), req.query);
+  }
+  @Post("crm") async crm(@Req() req: any, @Body() body: unknown) {
+    return transaction(async (run) =>
+      writeCrm(run, await user(req, run, true), body),
+    );
+  }
   @Get("workspace") async data(@Req() req: any) {
     const w = await user(req),
       a = [w.id];
     return {
       workspace: w,
+      reminders: (
+        await q(
+          "select count(*)::int as count from interactions where tenant=$1 and kind='Task' and completed is null and due <= (now() at time zone 'UTC')::date",
+          a,
+        )
+      )[0].count,
       ...(w.role === "Owner"
         ? {
             members: await q(
@@ -213,7 +237,7 @@ class Api {
         a,
       ),
       deals: await q(
-        "select id,client,title,stage,amount from deals where tenant=$1 order by created desc",
+        "select id,client,title,stage,amount,expected_close::text from deals where tenant=$1 order by created desc",
         a,
       ),
       invoices: await q(
@@ -245,8 +269,8 @@ class Api {
             break;
           case "deal":
             rows = await run(
-              "insert into deals(tenant,client,title,amount,stage) values($1,$2,$3,$4,'Lead') returning id",
-              [t, b.client, b.title, b.amount],
+              "insert into deals(tenant,client,title,amount,stage,expected_close) values($1,$2,$3,$4,'Lead',$5) returning id",
+              [t, b.client, b.title, b.amount, b.expected_close ?? null],
             );
             break;
           case "stage":
@@ -264,8 +288,8 @@ class Api {
             )
               return bad("Invoiced deals are locked");
             rows = await run(
-              "update deals set stage=$3 where tenant=$1 and id=$2 returning id",
-              [t, b.id, b.stage],
+              "update deals set stage=$3 where tenant=$1 and id=$2 and ($4::text is null or stage=$4) returning id",
+              [t, b.id, b.stage, b.previous ?? null],
             );
             break;
           case "invoice": {
@@ -361,6 +385,9 @@ async function start() {
   const sql = readFileSync("api/schema.sql", "utf8");
   if (local) await local.exec(sql);
   else await pool!.query(sql);
+  const crmSql = readFileSync("api/crm.sql", "utf8");
+  if (local) await local.exec(crmSql);
+  else await pool!.query(crmSql);
   if (env.SEED_DEMO === "1") await transaction(seed);
   const teamSql = readFileSync("api/team.sql", "utf8");
   if (local) await local.exec(teamSql);
