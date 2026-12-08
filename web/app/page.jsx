@@ -1,6 +1,9 @@
 "use client";
+import { Team, Activity } from "./team";
 import { useState, useEffect, useRef } from "react";
 import {
+  UsersRound,
+  History,
   LayoutGrid,
   Users,
   Columns3,
@@ -27,6 +30,8 @@ const nav = {
   Pipeline: Columns3,
   Invoices: ReceiptText,
   Payments: Wallet,
+  Team: UsersRound,
+  Activity: History,
 };
 const stages = ["Lead", "Qualified", "Proposal", "Won", "Lost"];
 const colors = ["#7155ed", "#ae9bff", "#46b7bd", "#18a67a", "#e05764"];
@@ -58,7 +63,10 @@ async function api(path, data) {
         }
       : { cache: "no-store" },
   );
-  if (r.status === 401 && path === "workspace") return null;
+  if (r.status === 401 && path !== "session") {
+    if (path !== "workspace") location.reload();
+    return null;
+  }
   if (!r.ok)
     throw Error(
       (await r.json().catch(() => ({}))).message || "Service unavailable",
@@ -273,6 +281,7 @@ function Lines({ items, set }) {
   );
 }
 export default function Home() {
+  const [code, join] = useState("");
   const [data, set] = useState(),
     [page, change] = useState("Overview"),
     [modal, show] = useState(""),
@@ -288,6 +297,12 @@ export default function Home() {
   const paymentKey = useRef();
   const refresh = async () => set(await api("workspace"));
   useEffect(() => {
+    const invite = location.hash.match(/^#join=([a-f0-9]{64})$/);
+    if (invite) {
+      join(invite[1]);
+      set(null);
+      return;
+    }
     refresh().catch((e) => {
       error(e.message);
       set(null);
@@ -354,16 +369,33 @@ export default function Home() {
       <div className="login">
         <section>
           <Brand />
-          <h1>{signup ? "Create workspace" : "Welcome back"}</h1>
+          <h1>
+            {code
+              ? "Join workspace"
+              : signup
+                ? "Create workspace"
+                : "Welcome back"}
+          </h1>
           <form
             onSubmit={form((b) =>
               run(async () => {
-                await api("session", b);
+                await api("session", code ? { ...b, code } : b);
+                if (code) {
+                  history.replaceState(null, "", location.pathname);
+                  join("");
+                }
+                register(false);
                 go("Overview");
                 await refresh();
               }),
             )}
           >
+            {code && (
+              <p>
+                Enter the invited email address and choose a new password for
+                your account.
+              </p>
+            )}
             {signup && <Field name="name" label="Company name" />}
             <Field name="email" label="Work email" type="email" />
             <Field
@@ -374,22 +406,49 @@ export default function Home() {
             />
             {alert}
             <button className="primary" disabled={busy}>
-              {signup ? "Create workspace" : "Sign in"}
+              {code
+                ? "Accept invitation"
+                : signup
+                  ? "Create workspace"
+                  : "Sign in"}
             </button>
             <button
               type="button"
               onClick={() => {
+                if (code) {
+                  history.replaceState(null, "", location.pathname);
+                  join("");
+                  location.reload();
+                  return;
+                }
                 register(!signup);
                 error("");
               }}
             >
-              {signup ? "Sign in instead" : "Create a workspace"}
+              {code
+                ? "Cancel invitation"
+                : signup
+                  ? "Sign in instead"
+                  : "Create a workspace"}
             </button>
           </form>
         </section>
       </div>
     );
   const { workspace: w, clients, deals, payments } = data;
+  const owner = w.role === "Owner",
+    sales = owner || w.role === "Sales",
+    finance = owner || w.role === "Finance";
+  const canCreate =
+    page === "Customers" || page === "Pipeline"
+      ? sales
+      : (finance && clients.length > 0) || owner;
+  const send = (body, done) =>
+    run(async () => {
+      const r = await api("team", body);
+      await refresh();
+      done?.(r);
+    });
   const client = (id) => clients.find((c) => c.id === id);
   const invoices = data.invoices.map((v) => {
     const paid = sum(
@@ -493,16 +552,18 @@ export default function Home() {
           {w.name}
         </div>
         <small>WORKSPACE</small>
-        {Object.entries(nav).map(([p, Icon]) => (
-          <button
-            key={p}
-            className={page === p ? "active" : ""}
-            onClick={() => go(p)}
-          >
-            <Icon size={18} />
-            {p}
-          </button>
-        ))}
+        {Object.entries(nav)
+          .filter(([p]) => owner || !["Team", "Activity"].includes(p))
+          .map(([p, Icon]) => (
+            <button
+              key={p}
+              className={page === p ? "active" : ""}
+              onClick={() => go(p)}
+            >
+              <Icon size={18} />
+              {p}
+            </button>
+          ))}
         <button
           className="logout"
           onClick={() =>
@@ -529,6 +590,7 @@ export default function Home() {
           <span>Workspace</span>
           <ChevronRight size={14} />
           {page}
+          <span className="role">{w.role}</span>
           <div className="search">
             <Search size={16} />
             <input
@@ -539,19 +601,27 @@ export default function Home() {
               onChange={(e) => find(e.target.value)}
             />
           </div>
-          <b className="avatar" title={w.email}>
-            {w.name.slice(0, 2).toUpperCase()}
+          <b className="avatar" title={w.actor + " · " + w.role}>
+            {w.actor.slice(0, 2).toUpperCase()}
           </b>
         </div>
         <article>
           <header className="heading">
             <h1>{page}</h1>
-            <button className="primary" onClick={() => open(action)}>
-              <Plus size={17} />
-              New {action}
-            </button>
+            {canCreate && !["Team", "Activity"].includes(page) && (
+              <button className="primary" onClick={() => open(action)}>
+                <Plus size={17} />
+                New {action}
+              </button>
+            )}
           </header>
           {!modal && alert}
+          {owner && page === "Team" && (
+            <Team data={data} send={send} busy={busy} matches={matches} />
+          )}
+          {owner && page === "Activity" && (
+            <Activity data={data} matches={matches} />
+          )}
           {overview && (
             <>
               <div className="metrics">
@@ -674,17 +744,19 @@ export default function Home() {
                       )}{" "}
                       due
                     </span>
-                    <button onClick={() => open("deal", { client: c.id })}>
-                      New deal
-                    </button>
-                    <button onClick={() => open("invoice", { client: c.id })}>
-                      Invoice
-                    </button>
+                    {sales && (
+                      <button onClick={() => open("deal", { client: c.id })}>
+                        New deal
+                      </button>
+                    )}
+                    {finance && (
+                      <button onClick={() => open("invoice", { client: c.id })}>
+                        Invoice
+                      </button>
+                    )}
                   </div>
                 ))}
-              {!clients.length && (
-                <p>Add your first customer to start selling.</p>
-              )}
+              {!clients.length && <p>No customers yet.</p>}
             </section>
           )}
           {page === "Pipeline" && (
@@ -709,7 +781,9 @@ export default function Home() {
                         <select
                           aria-label={"Stage for " + d.title}
                           disabled={
-                            busy || invoices.some((x) => x.deal === d.id)
+                            !sales ||
+                            busy ||
+                            invoices.some((x) => x.deal === d.id)
                           }
                           value={s}
                           onChange={(e) =>
@@ -725,6 +799,7 @@ export default function Home() {
                           ))}
                         </select>
                         {s === "Won" &&
+                          (finance || invoices.some((x) => x.deal === d.id)) &&
                           (invoices.some((x) => x.deal === d.id) ? (
                             <button
                               onClick={() =>
@@ -835,7 +910,7 @@ export default function Home() {
                     <Printer size={16} />
                     Print / PDF
                   </button>
-                  {!!v.balance && (
+                  {finance && !!v.balance && (
                     <button
                       className="primary"
                       onClick={() => open("Payment", v)}

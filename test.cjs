@@ -28,7 +28,7 @@ test("workspace isolation and invoice ledger", async (t) => {
     });
     const value = await r.json();
     assert.equal(r.status, status, JSON.stringify(value));
-    return path === "session"
+    return path === "session" && r.ok
       ? r.headers.get("set-cookie").split(";")[0]
       : value;
   }
@@ -82,6 +82,93 @@ test("workspace isolation and invoice ledger", async (t) => {
   assert.deepEqual(rs.map((r) => r.status).sort(), [201, 400]);
   assert.equal((await call("workspace", a)).payments.length, 2);
   assert.equal((await call("workspace", b)).invoices.length, 0);
+  await t.test(
+    "team access, invitation lifecycle and audit isolation",
+    async () => {
+      const email = randomUUID() + "@example.org";
+      const creds = { email, password: randomUUID() };
+      const invite = { type: "invite", email, role: "Sales" };
+      const team = (body, status) => call("team", a, body, status);
+      const state = () => call("workspace", a);
+      const owner = (await state()).members[0];
+      await team({ type: "remove", id: owner.id }, 400);
+      await team({ ...invite, role: "Owner" }, 400);
+      const revoked = await team(invite);
+      const pending = (await state()).invites[0];
+      await call("team", b, { type: "revoke", id: pending.id }, 400);
+      await team({ type: "revoke", id: pending.id });
+      await call("session", "", { ...creds, code: revoked.code }, 400);
+      const old = await team(invite);
+      const { code } = await team(invite);
+      await call("session", "", { ...creds, code: old.code }, 400);
+      await call(
+        "session",
+        "",
+        { ...creds, email: "wrong@example.test", code },
+        400,
+      );
+      const member = await call("session", "", { ...creds, code });
+      await call("session", "", { ...creds, code }, 400);
+      const second = await call("session", "", creds);
+      const memberState = await call("workspace", member);
+      assert.equal(memberState.workspace.role, "Sales");
+      assert.equal(memberState.activity, undefined);
+      assert.equal(memberState.members, undefined);
+      assert.equal(memberState.invites, undefined);
+      const id = (await state()).members.find((m) => m.email === email).id;
+      await call("team", member, invite, 403);
+      await call("team", b, { type: "role", id, role: "Viewer" }, 400);
+      await call("action", member, sale);
+      await call("action", member, bill, 403);
+      await call("action", member, pay, 403);
+      await team({ type: "role", id, role: "Viewer" });
+      await call("action", member, sale, 403);
+      await call("action", member, bill, 403);
+      await team({ type: "role", id, role: "Finance" });
+      await call("action", member, sale, 403);
+      const direct = await call("action", member, { ...bill, deal: undefined });
+      await call("action", member, {
+        ...pay,
+        id: randomUUID(),
+        invoice: direct.id,
+      });
+      await team({ type: "remove", id });
+      await call("workspace", member, undefined, 401);
+      await call("workspace", second, undefined, 401);
+      await call("session", "", creds, 401);
+      const { activity } = await state();
+      assert.equal(
+        activity.filter((e) => e.event === "Payment recorded").length,
+        3,
+      );
+      assert.ok(
+        activity.some((e) => e.actor === email && e.event === "Invoice issued"),
+      );
+      assert.equal(activity[0].event, "Member removed");
+      assert.equal(JSON.stringify(activity).includes(code), false);
+      assert.equal((await call("workspace", b)).activity.length, 0);
+    },
+  );
   await call("logout", a, {});
   await call("workspace", a, undefined, 401);
+});
+
+test("upgrade preserves existing owners and sessions on repeated startup", async () => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const { readFileSync } = require("node:fs");
+  const db = new PGlite();
+  try {
+    await db.exec(readFileSync("api/schema.sql", "utf8"));
+    await db.exec(`insert into workspace(name,email,password) values ('Legacy','old@example.org','original');
+ insert into sessions select 'fixture',id,now()+interval '1 hour' from workspace;`);
+    const migration = readFileSync("api/team.sql", "utf8");
+    await db.exec(migration);
+    await db.exec(migration);
+    const { rows } = await db.query(
+      "select a.role,w.password from sessions s join accounts a on a.tenant=s.tenant and a.id=s.account_id join workspace w on w.id=a.tenant where digest='fixture'",
+    );
+    assert.deepEqual(rows, [{ role: "Owner", password: "original" }]);
+  } finally {
+    await db.close();
+  }
 });

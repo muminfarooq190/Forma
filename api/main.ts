@@ -16,9 +16,10 @@ import {
 import { Pool, types } from "pg";
 import { PGlite } from "@electric-sql/pglite";
 import { readFileSync } from "node:fs";
-import { scrypt, randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { authorize, audit, manage, join, hash, Query } from "./team";
 import { seed } from "./seed";
 const env = process.env;
 types.setTypeParser(1082, (s) => s);
@@ -27,7 +28,7 @@ const pool = env.DATABASE_URL
   : null;
 if (!pool && !env.LOCAL_DB) throw Error("Set DATABASE_URL or LOCAL_DB");
 const local = pool ? null : new PGlite(env.LOCAL_DB);
-type Query = (sql: string, args?: any[]) => Promise<any[]>;
+
 const q: Query = async (sql, args = []) =>
   (await (pool ? pool.query(sql, args) : local!.query(sql, args))).rows;
 async function transaction(fn: (run: Query) => Promise<any>) {
@@ -48,7 +49,7 @@ async function transaction(fn: (run: Query) => Promise<any>) {
     c.release();
   }
 }
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+
 const token = (req: any) =>
   hash(req.headers.cookie?.match(/(?:^|; *)forma=([a-f0-9]+)/)?.[1] || "");
 const derive = promisify(scrypt);
@@ -60,6 +61,10 @@ const auth = z.object({
   email,
   password: z.string().min(12).max(128),
   name: name.optional(),
+  code: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 const actions = z.discriminatedUnion("type", [
   z.object({ type: z.literal("client"), name, contact: name, email }),
@@ -88,9 +93,11 @@ const actions = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("payment"), invoice: id, id, amount }),
 ]);
-async function user(req: any) {
-  const [w] = await q(
-    "select w.id,w.name,w.email from workspace w join sessions s on w.id=s.tenant where s.digest=$1 and expires>now()",
+async function user(req: any, run: Query = q, lock = false) {
+  const [w] = await run(
+    `select w.id,w.name,w.email,a.email as actor,a.role from workspace w join sessions s on w.id=s.tenant
+ join accounts a on a.tenant=s.tenant and a.id=s.account_id where s.digest=$1 and s.expires>now()` +
+      (lock ? " for share of a" : ""),
     [token(req)],
   );
   if (!w) throw new UnauthorizedException("Sign in to continue");
@@ -118,29 +125,46 @@ class Api {
     const parsed = auth.safeParse(b);
     if (!parsed.success)
       return bad("Use a valid email and at least 12 password characters");
-    const { email, password, name } = parsed.data;
-    let [w] = await q("select id,password from workspace where email=$1", [
-      email,
-    ]);
-    const salt = w?.password.split(".")[0] || randomBytes(16).toString("hex");
+    const { email, password, name, code } = parsed.data;
+    if (code && name) return bad("Choose registration or invitation");
+    const [existing] = await q(
+      "select a.id,a.tenant,coalesce(a.password,w.password) as password from accounts a join workspace w on w.id=a.tenant where a.email=$1",
+      [email],
+    );
+    const salt =
+      existing?.password.split(".")[0] || randomBytes(16).toString("hex");
     const key = (await derive(password, salt, 64)) as Buffer;
-    if (name) {
-      if (w) throw new ConflictException("Account already exists");
-      [w] = await q(
-        "insert into workspace(name,email,password) values($1,$2,$3) on conflict do nothing returning id",
-        [name, email, salt + "." + key.toString("hex")],
-      );
-      if (!w) throw new ConflictException("Account already exists");
-    } else if (
-      !w ||
-      !timingSafeEqual(key, Buffer.from(w.password.split(".")[1], "hex"))
-    )
-      throw new UnauthorizedException("Invalid credentials");
+    const encoded = salt + "." + key.toString("hex");
     const raw = randomBytes(32).toString("hex");
-    await q("insert into sessions values($1,$2,now()+interval '12 hours')", [
-      hash(raw),
-      w.id,
-    ]);
+    await transaction(async (run) => {
+      let account = existing;
+      if (code) account = await join(run, code, email, encoded);
+      else if (name) {
+        if (existing) throw new ConflictException("Account already exists");
+        const [workspace] = await run(
+          "insert into workspace(name,email,password) values($1,$2,$3) on conflict do nothing returning id",
+          [name, email, encoded],
+        );
+        if (!workspace) throw new ConflictException("Account already exists");
+        [account] = await run(
+          "insert into accounts(tenant,id,email,role) values($1,$1,$2,'Owner') on conflict do nothing returning id,tenant",
+          [workspace.id, email],
+        );
+        if (!account) throw new ConflictException("Account already exists");
+      } else if (
+        !existing ||
+        !timingSafeEqual(
+          key,
+          Buffer.from(existing.password.split(".")[1], "hex"),
+        )
+      )
+        throw new UnauthorizedException("Invalid credentials");
+      const [session] = await run(
+        "insert into sessions(digest,tenant,account_id,expires) select $1,tenant,id,now()+interval '12 hours' from accounts where tenant=$2 and id=$3 returning tenant",
+        [hash(raw), account.tenant, account.id],
+      );
+      if (!session) throw new UnauthorizedException("Account unavailable");
+    });
     res.cookie("forma", raw, {
       httpOnly: true,
       sameSite: "strict",
@@ -158,11 +182,32 @@ class Api {
     res.clearCookie("forma");
     return { ok: true };
   }
+  @Post("team") async team(@Req() req: any, @Body() body: unknown) {
+    return transaction(async (run) =>
+      manage(run, await user(req, run, true), body),
+    );
+  }
   @Get("workspace") async data(@Req() req: any) {
     const w = await user(req),
       a = [w.id];
     return {
       workspace: w,
+      ...(w.role === "Owner"
+        ? {
+            members: await q(
+              "select id,email,role from accounts where tenant=$1 order by (role='Owner') desc,email",
+              a,
+            ),
+            invites: await q(
+              "select id,email,role,expires from invitations where tenant=$1 and expires>now() order by expires desc",
+              a,
+            ),
+            activity: await q(
+              "select seq,actor,event,subject,detail,created from activity where tenant=$1 order by seq desc limit 100",
+              a,
+            ),
+          }
+        : {}),
       clients: await q(
         "select id,name,contact,email from clients where tenant=$1 order by created desc",
         a,
@@ -182,12 +227,14 @@ class Api {
     };
   }
   @Post("action") async action(@Req() req: any, @Body() body: any) {
-    const t = (await user(req)).id;
     const parsed = actions.safeParse(body);
     if (!parsed.success) return bad("Check the fields, dates and amounts");
     const b = parsed.data;
     try {
       return await transaction(async (run) => {
+        const w = await user(req, run, true),
+          t = w.id;
+        authorize(w, b.type);
         let rows: any[] = [];
         switch (b.type) {
           case "client":
@@ -237,7 +284,7 @@ class Api {
             if (!amount.safeParse(total).success)
               return bad("Maximum invoice is $20 million");
             rows = await run(
-              "insert into invoices(tenant,client,deal,items,tax,total,due) values($1,$2,$3,$4,$5,$6,$7) returning id",
+              "insert into invoices(tenant,client,deal,items,tax,total,due) values($1,$2,$3,$4,$5,$6,$7) returning id,number",
               [
                 t,
                 b.client,
@@ -252,7 +299,7 @@ class Api {
           }
           case "payment": {
             const [inv] = await run(
-              "select total from invoices where tenant=$1 and id=$2 for update",
+              "select total,number from invoices where tenant=$1 and id=$2 for update",
               [t, b.invoice],
             );
             if (!inv) return bad("Unknown invoice");
@@ -272,10 +319,32 @@ class Api {
               "insert into payments(tenant,invoice,id,amount) values($1,$2,$3,$4) returning id",
               [t, b.invoice, b.id, b.amount],
             );
+            rows[0].number = inv.number;
             break;
           }
         }
         if (!rows.length) return bad("Record unavailable");
+        const event = {
+          client: "Customer created",
+          deal: "Deal created",
+          stage: "Deal stage changed",
+          invoice: "Invoice issued",
+          payment: "Payment recorded",
+        }[b.type];
+        const detail =
+          b.type === "client"
+            ? b.name
+            : b.type === "deal"
+              ? b.title
+              : b.type === "stage"
+                ? b.stage
+                : b.type === "invoice"
+                  ? "INV-" + rows[0].number
+                  : "INV-" +
+                    rows[0].number +
+                    " · $" +
+                    (b.amount / 100).toFixed(2);
+        await audit(run, w, event, rows[0].id, detail);
         return rows[0];
       });
     } catch (e: any) {
@@ -293,6 +362,9 @@ async function start() {
   if (local) await local.exec(sql);
   else await pool!.query(sql);
   if (env.SEED_DEMO === "1") await transaction(seed);
+  const teamSql = readFileSync("api/team.sql", "utf8");
+  if (local) await local.exec(teamSql);
+  else await pool!.query(teamSql);
   const app = await NestFactory.create(App);
   app.use((req: any, res: any, next: any) => {
     res.set("Cache-Control", "no-store");

@@ -1,6 +1,6 @@
 # Forma — B2B CRM and invoicing
 
-A working first release for a small B2B services team. The Upwork description was unavailable. The workflow, USD currency, single owner per workspace, and product name are assumptions based on the title.
+Version 0.2 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD currency, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
@@ -38,9 +38,28 @@ Run `npm start` in a second terminal and open http://localhost:3000. Use DATABAS
 3. Use Print / PDF to save a copy in your browser. Record a $60 payment. Invoices will show $140 outstanding at zero tax. Payments lists the receipt. Record the remaining $140 to settle it.
 4. Filter or search invoices, then use CSV for the displayed list. Overview totals span the entire workspace. The chart groups invoices by issue month and shows the current split between collected and outstanding. Overdue is a subset of outstanding. Dates use UTC.
 
+## Team access and activity
+
+The workspace owner opens **Team**, enters a work email, chooses a role and creates a private link. Send the link privately to the intended recipient. Forma does not send email or verify mailbox ownership. Anyone with the link and matching address can redeem it. Links use a URL fragment, expire after 48 hours and can be used once. Reissuing a link invalidates the previous one. Each email can belong to one workspace.
+
+| Role | Access |
+| --- | --- |
+| Viewer | Read all workspace CRM and financial records, print invoices and export invoice CSV |
+| Sales | Viewer access plus customer creation, deal creation and stage changes |
+| Finance | Viewer access plus issuing invoices and recording payments |
+| Owner | All permissions, invitations, member management and activity history |
+
+The API checks current permissions on every write. Refresh open browser tabs after a role change to update controls. Removing a member invalidates all their sessions. Previously loaded or downloaded data cannot be retracted. Owner access cannot be assigned or removed through the Team screen.
+
+**Activity** shows the last 100 successful business and team changes, with actor, subject ID and local time. The database retains older events. Activity records are written in the same transaction as the change. Failed attempts, sign-ins, reads, exports and pre-upgrade activity are outside this log.
+
+### Upgrade from 0.1
+
+Back up the database and stop older API instances before upgrading. Old versions do not enforce roles. Start one new API process first. It applies api/team.sql after schema initialization and demo seeding, backfills existing owner accounts and binds legacy sessions to them. Confirm owner access before inviting members. Do not run older binaries against the upgraded schema. Restore the pre-upgrade database together with the old build for rollback.
+
 ## Implementation and integrity
 
-Next.js App Router serves the React client and forwards /api to NestJS. The API uses PostgreSQL via pg, with PGlite available for local use. SQL in api/schema.sql initializes a fresh database. Passwords use scrypt. A hashed, opaque session token maps each signed-in owner to a workspace. Composite foreign keys prevent references to customers or invoices in another workspace. Transactions lock deals during conversion and invoices during payment entry. Reusing the same payment UUID and payload replays the result. Manual payments only record external receipts.
+Next.js App Router serves the React client and forwards /api to NestJS. The API uses PostgreSQL via pg, with PGlite available for local use. SQL in api/schema.sql initializes a fresh database. Passwords use scrypt. A hashed, opaque session token maps each signed-in account to a workspace. Composite foreign keys prevent references to customers or invoices in another workspace. Transactions lock deals during conversion and invoices during payment entry. Reusing the same payment UUID and payload replays the result. Manual payments only record external receipts.
 
 Amounts are positive integer USD cents. The API calculates tax in basis points once on the subtotal and rounds to the nearest cent. The maximum invoice total is $20 million. Invoice numbers are global and can have gaps. The app has no jurisdiction-specific tax or invoice compliance features.
 
@@ -54,4 +73,4 @@ infra/fargate.yaml defines a CloudFormation ECS service, task and log group. It 
 
 ## Release boundaries
 
-This is a development MVP. Before real customer use, add invitations and role-based authorization, email verification, recovery and MFA, per-user rate limits, audit and correction workflows, versioned database migrations, pagination, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Invoice email, payment processing, subscription billing, refunds, credit notes and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. Docker, hosted CI and AWS deployment still require environment validation.
+This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Invoice email, payment processing, subscription billing, refunds, credit notes and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.

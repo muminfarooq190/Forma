@@ -651,3 +651,60 @@ form select {
     width: 100%;
   }
 }
+.team {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.team form,
+.share {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 155px auto;
+  align-items: end;
+  gap: 14px;
+}
+.team input,
+.team select {
+  height: 41px;
+}
+.team .entry:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.team .entry button {
+  color: #b43252;
+}
+.team .entry small {
+  margin-top: 5px;
+}
+.share {
+  background: #f6f3ff;
+  border-radius: 10px;
+  padding: 15px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+}
+.role {
+  margin-left: 10px;
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: #f4f2ff;
+}
+summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+}
+nav {
+  overflow-y: auto;
+}
+@media (max-width: 720px) {
+  .team form,
+  .share {
+    grid-template-columns: 1fr;
+  }
+  .team .entry {
+    align-items: start;
+    flex-direction: column;
+  }
+}
