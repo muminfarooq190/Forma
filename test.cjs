@@ -124,6 +124,7 @@ test("workspace isolation and invoice ledger", async (t) => {
         body: "Internal handoff",
         client,
       };
+      await call("billing", member, { type: "review", invoice }, 403);
       await call("crm", member, note);
       await call("action", member, sale);
       await call("action", member, bill, 403);
@@ -249,6 +250,108 @@ test("workspace isolation and invoice ledger", async (t) => {
       );
     },
   );
+  await t.test(
+    "quotes, currency, credits, refunds, reminders and documents",
+    async () => {
+      const write = (body, status) => call("billing", a, body, status);
+      const state = () => call("workspace", a);
+      const quote = {
+        type: "quote",
+        id: randomUUID(),
+        currency: "INR",
+        discount: 1000,
+        tax: 1800,
+        tax_label: "GST",
+        items: [{ description: "Consulting", rate: 10000, qty: 1 }],
+        due: "2099-01-01",
+        client,
+      };
+      await call("billing", b, quote, 409);
+      await write({ ...quote, currency: "XYZ" }, 400);
+      await write({ ...quote, discount: 10000 }, 400);
+      await write(quote);
+      assert.equal((await state()).quotes[0].total, 10620);
+      const convert = { type: "convert", id: quote.id, due: "2001-01-01" };
+      await call("billing", b, convert, 409);
+      const { id } = await write(convert);
+      await write(convert, 409);
+      const bill = async () =>
+        (await state()).invoices.find((v) => v.id === id);
+      assert.equal((await bill()).currency, "INR");
+      assert.equal((await bill()).remind, true);
+      await write({ type: "review", invoice: id });
+      assert.equal((await bill()).remind, false);
+      const adjust = {
+        type: "adjust",
+        id: randomUUID(),
+        invoice: id,
+        kind: "Credit",
+        amount: 1620,
+        reason: "Partial cancellation",
+      };
+      await call("billing", b, adjust, 400);
+      await write(adjust);
+      await write(adjust);
+      assert.equal((await bill()).balance, 9000);
+      await action(
+        { ...pay, invoice: id, id: randomUUID(), amount: 9001 },
+        400,
+      );
+      await action({ ...pay, invoice: id, id: randomUUID(), amount: 9000 });
+      const refund = {
+        ...adjust,
+        id: randomUUID(),
+        amount: 1000,
+        kind: "Refund",
+      };
+      await write(refund, 400);
+      await write({ ...adjust, id: randomUUID(), amount: 9001 }, 400);
+      await write({ ...adjust, id: randomUUID(), amount: 1000 });
+      assert.equal((await bill()).refundable, 1000);
+      await write({ ...refund, amount: 1001 }, 400);
+      await write(refund);
+      await write(refund);
+      assert.equal((await bill()).refundable, 0);
+      assert.equal((await bill()).balance, 0);
+      await write({
+        type: "brand",
+        name: "Forma Studio",
+        color: "#6848e0",
+        footer: "Thank you",
+      });
+      for (const [kind, key] of [
+        ["quote", quote.id],
+        ["invoice", id],
+        ["credit", adjust.id],
+      ]) {
+        const url = base + "documents/" + kind + "/" + key;
+        assert.equal(
+          (await fetch(url, { headers: { cookie: b } })).status,
+          404,
+        );
+        const pdf = await fetch(url, { headers: { cookie: a } });
+        assert.equal(pdf.status, 200);
+        assert.equal(pdf.headers.get("content-type"), "application/pdf");
+        assert.equal(
+          Buffer.from(await pdf.arrayBuffer())
+            .subarray(0, 5)
+            .toString(),
+          "%PDF-",
+        );
+      }
+      const schedule = {
+        type: "repeat",
+        invoice: id,
+        start: "2099-01-31",
+        terms: 15,
+      };
+      const r = await write(schedule);
+      await write(schedule, 409);
+      await call("billing", b, { type: "stop", id: r.id }, 409);
+      await write({ type: "stop", id: r.id });
+      assert.equal((await state()).schedules.length, 0);
+    },
+  );
   await call("logout", a, {});
   await call("workspace", a, undefined, 401);
 });
@@ -274,3 +377,98 @@ test("upgrade preserves existing owners and sessions on repeated startup", async
     await db.close();
   }
 });
+
+test("monthly worker catches up once and preserves the month-end anchor", async () => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const { readFileSync } = require("node:fs");
+  const { issueNext } = require("./dist/billing");
+  const db = new PGlite();
+  try {
+    for (const file of ["schema", "team", "billing", "billing"])
+      await db.exec(readFileSync("api/" + file + ".sql", "utf8"));
+    await db.exec(`insert into workspace(name,email,password) values('Demo','test@example.org','fixture');
+ insert into clients(tenant,name,contact,email) select id,'Customer','Pat','pat@example.org' from workspace;
+ insert into invoices(tenant,client,items,tax,total,due,currency) select tenant,id,'[]',0,1200,'2028-01-01','EUR' from clients;
+ insert into schedules(tenant,source,anchor,next_date,terms) select tenant,id,'2028-01-31','2028-01-31',14 from invoices;`);
+    const tick = () =>
+      db.transaction((tx) =>
+        issueNext(async (s, a) => (await tx.query(s, a)).rows, "2028-03-31"),
+      );
+    assert.deepEqual(await Promise.all([tick(), tick(), tick(), tick()]), [
+      true,
+      true,
+      true,
+      false,
+    ]);
+    assert.equal(await tick(), false);
+    const rows = (
+      await db.query(
+        "select issued::text,due::text,currency from invoices where schedule is not null order by issued",
+      )
+    ).rows;
+    assert.deepEqual(
+      rows.map((r) => r.issued),
+      ["2028-01-31", "2028-02-29", "2028-03-31"],
+    );
+    assert.equal(rows[2].due, "2028-04-14");
+    assert.equal(rows[2].currency, "EUR");
+  } finally {
+    await db.close();
+  }
+});
+
+test(
+  "PostgreSQL workers cannot both issue one scheduled period",
+  { skip: !process.env.TEST_DATABASE_URL },
+  async () => {
+    const { Pool } = require("pg");
+    const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    const { issueNext } = require("./dist/billing");
+    const tenant = randomUUID();
+    const connections = await Promise.all([pool.connect(), pool.connect()]);
+    try {
+      await pool.query(
+        "insert into workspace(id,name,email,password) values($1,'Scheduler test',$2,'fixture')",
+        [tenant, tenant + "@example.com"],
+      );
+      const {
+        rows: [customer],
+      } = await pool.query(
+        "insert into clients(tenant,name,email,contact) values($1,'Test','test@example.com','Test') returning id",
+        [tenant],
+      );
+      const {
+        rows: [bill],
+      } = await pool.query(
+        "insert into invoices(tenant,client,items,tax,total,due) values($1,$2,'[]',0,100,'2000-01-01') returning id",
+        [tenant, customer.id],
+      );
+      await pool.query(
+        "insert into schedules(tenant,source,anchor,next_date,terms) values($1,$2,'2000-01-31','2000-01-31',7)",
+        [tenant, bill.id],
+      );
+      await Promise.all(connections.map((c) => c.query("begin")));
+      const next = (c) =>
+        issueNext(async (s, a) => (await c.query(s, a)).rows, "2000-01-31");
+      assert.equal(await next(connections[0]), true);
+      assert.equal(await next(connections[1]), false);
+      await Promise.all(connections.map((c) => c.query("commit")));
+      assert.equal(
+        (
+          await pool.query(
+            "select count(*)::int as n from invoices where tenant=$1 and schedule is not null",
+            [tenant],
+          )
+        ).rows[0].n,
+        1,
+      );
+    } finally {
+      for (const c of connections) {
+        await c.query("rollback");
+        c.release();
+      }
+      await pool.query("delete from schedules where tenant=$1", [tenant]);
+      await pool.end();
+    }
+  },
+);

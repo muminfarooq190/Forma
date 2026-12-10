@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { billing, billingData, issueNext, fields, totals } from "./billing";
+import { documentPdf } from "./documents";
 import { readCrm, writeCrm } from "./crm";
 import { NestFactory } from "@nestjs/core";
 import {
@@ -86,20 +88,8 @@ const actions = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("invoice"),
-    client: id,
     deal: id.optional(),
-    due: z.iso.date(),
-    tax: z.number().int().min(0).max(10000),
-    items: z
-      .array(
-        z.object({
-          description: name,
-          qty: z.number().int().positive().max(10000),
-          rate: amount,
-        }),
-      )
-      .min(1)
-      .max(50),
+    ...fields,
   }),
   z.object({ type: z.literal("payment"), invoice: id, id, amount }),
 ]);
@@ -205,6 +195,25 @@ class Api {
       writeCrm(run, await user(req, run, true), body),
     );
   }
+  @Post("billing") async changeBilling(@Req() req: any, @Body() body: unknown) {
+    return transaction(async (run) =>
+      billing(run, await user(req, run, true), body),
+    );
+  }
+  @Get("documents/:kind/:id") async download(@Req() req: any, @Res() res: any) {
+    const result = await documentPdf(
+      q,
+      await user(req),
+      req.params.kind,
+      req.params.id,
+    );
+    res.set("Content-Type", "application/pdf");
+    res.set(
+      "Content-Disposition",
+      'attachment; filename="' + result.ref + '.pdf"',
+    );
+    res.send(result.bytes);
+  }
   @Get("workspace") async data(@Req() req: any) {
     const w = await user(req),
       a = [w.id];
@@ -240,10 +249,7 @@ class Api {
         "select id,client,title,stage,amount,expected_close::text from deals where tenant=$1 order by created desc",
         a,
       ),
-      invoices: await q(
-        "select id,number,client,deal,items,tax,total,issued::text,due::text from invoices where tenant=$1 order by issued desc,number desc",
-        a,
-      ),
+      ...(await billingData(q, w.id)),
       payments: await q(
         "select id,invoice,amount,created from payments where tenant=$1 order by created desc",
         a,
@@ -303,12 +309,10 @@ class Api {
               ).length
             )
               return bad("Select a won deal for this customer");
-            const sub = b.items.reduce((sum, i) => sum + i.rate * i.qty, 0);
-            const total = sub + Math.round((sub * b.tax) / 10000);
-            if (!amount.safeParse(total).success)
-              return bad("Maximum invoice is $20 million");
+            const { total } = totals(b);
+            if (b.deal && b.currency !== "USD") return bad("Deals are in USD");
             rows = await run(
-              "insert into invoices(tenant,client,deal,items,tax,total,due) values($1,$2,$3,$4,$5,$6,$7) returning id,number",
+              "insert into invoices(tenant,client,deal,items,tax,total,due,currency,discount,tax_label) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id,number",
               [
                 t,
                 b.client,
@@ -317,13 +321,16 @@ class Api {
                 b.tax,
                 total,
                 b.due,
+                b.currency,
+                b.discount,
+                b.tax_label,
               ],
             );
             break;
           }
           case "payment": {
             const [inv] = await run(
-              "select total,number from invoices where tenant=$1 and id=$2 for update",
+              "select total,number,currency from invoices where tenant=$1 and id=$2 for update",
               [t, b.invoice],
             );
             if (!inv) return bad("Unknown invoice");
@@ -334,16 +341,16 @@ class Api {
             if (prev && prev.invoice === b.invoice && prev.amount === b.amount)
               return { id: b.id };
             const [p] = await run(
-              "select coalesce(sum(amount),0)::int as paid from payments where tenant=$1 and invoice=$2",
+              "select balance from billing_ledger where tenant=$1 and id=$2",
               [t, b.invoice],
             );
-            if (p.paid + b.amount > inv.total)
-              return bad("Payment exceeds balance");
+            if (b.amount > p.balance) return bad("Payment exceeds balance");
             rows = await run(
               "insert into payments(tenant,invoice,id,amount) values($1,$2,$3,$4) returning id",
               [t, b.invoice, b.id, b.amount],
             );
             rows[0].number = inv.number;
+            rows[0].currency = inv.currency;
             break;
           }
         }
@@ -366,7 +373,9 @@ class Api {
                   ? "INV-" + rows[0].number
                   : "INV-" +
                     rows[0].number +
-                    " · $" +
+                    " · " +
+                    rows[0].currency +
+                    " " +
                     (b.amount / 100).toFixed(2);
         await audit(run, w, event, rows[0].id, detail);
         return rows[0];
@@ -392,6 +401,25 @@ async function start() {
   const teamSql = readFileSync("api/team.sql", "utf8");
   if (local) await local.exec(teamSql);
   else await pool!.query(teamSql);
+  const billingSql = readFileSync("api/billing.sql", "utf8");
+  if (local) await local.exec(billingSql);
+  else await pool!.query(billingSql);
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const date = new Date().toISOString().slice(0, 10);
+      for (let n = 0; n < 100; n++)
+        if (!(await transaction((run) => issueNext(run, date)))) break;
+    } catch (e) {
+      console.error("Monthly billing run failed", e);
+    } finally {
+      running = false;
+    }
+  };
+  await tick();
+  setInterval(tick, 60000).unref();
   const app = await NestFactory.create(App);
   app.use((req: any, res: any, next: any) => {
     res.set("Cache-Control", "no-store");

@@ -866,3 +866,126 @@ nav {
     flex-wrap: wrap;
   }
 }
+.billing {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.billnav,
+.buckets,
+.duo,
+.convert,
+.pdf {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.billnav {
+  border-bottom: 1px solid var(--edge);
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.billnav button {
+  color: var(--muted);
+  border-bottom: 3px solid transparent;
+  padding: 14px 0;
+}
+.billnav .current {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.billnav select {
+  margin-left: auto;
+}
+.buckets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.buckets button {
+  flex-direction: column;
+  align-items: start;
+  min-width: 0;
+  text-align: left;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 18px;
+  color: #202439;
+}
+.buckets strong {
+  font-size: clamp(15px, 1.5vw, 22px);
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.buckets .selected,
+.buckets button:hover {
+  background: #f1eeff;
+  border-color: #7863dc;
+}
+.pdf {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 550;
+  gap: 6px;
+}
+.duo {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.subform {
+  background: #f8f9fc;
+  padding: 16px;
+  border-radius: 10px;
+  margin-top: 14px;
+}
+.brandForm {
+  max-width: 510px;
+}
+.brandForm textarea {
+  font: inherit;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 10px;
+}
+.brandForm input[type="color"] {
+  width: 90px;
+  padding: 3px;
+  height: 40px;
+}
+.convert {
+  align-items: end;
+  flex-wrap: wrap;
+}
+.heading select {
+  margin-right: auto;
+}
+@media (max-width: 850px) {
+  .buckets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .billnav {
+    gap: 8px 14px;
+  }
+  .billing .entry,
+  .heading {
+    flex-wrap: wrap;
+  }
+  .billing .entry {
+    align-items: start;
+    flex-direction: column;
+  }
+  .billnav button {
+    font-size: 13px;
+  }
+  .duo {
+    grid-template-columns: 1fr;
+  }
+  .billing {
+    display: block;
+  }
+  .billing > div {
+    margin-bottom: 14px;
+  }
+}

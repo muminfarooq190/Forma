@@ -1,6 +1,6 @@
 # Forma — B2B CRM and invoicing
 
-Version 0.3 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD currency, single owner per workspace, and product name are assumptions based on the title.
+Version 0.4 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
@@ -35,8 +35,23 @@ Run `npm start` in a second terminal and open http://localhost:3000. Use DATABAS
 
 1. In Customers, create a company with a contact and billing email. Choose New deal beside it.
 2. Enter a $200 deal. In Pipeline move it to Won, then choose Create invoice. Review the due date, line items and tax. Issuing locks the associated deal. Direct invoices are also supported.
-3. Use Print / PDF to save a copy in your browser. Record a $60 payment. Invoices will show $140 outstanding at zero tax. Payments lists the receipt. Record the remaining $140 to settle it.
-4. Filter or search invoices, then use CSV for the displayed list. Overview totals span the entire workspace. The chart groups invoices by issue month and shows the current split between collected and outstanding. Overdue is a subset of outstanding. Dates use UTC.
+3. Use Download PDF to save the invoice. Record a $60 payment. Invoices will show $140 outstanding at zero tax. Payments lists the receipt. Record the remaining $140 to settle it.
+4. Filter or search invoices, then use CSV for the displayed list. Overview totals cover the selected currency across the workspace. The chart groups invoices by issue month and shows the current split between collected and outstanding. Overdue is a subset of outstanding. Dates use UTC.
+
+## Billing and receivables
+
+[Ageing report preview](docs/Ageing.png) · [Example invoice PDF](docs/Invoice.pdf)
+
+1. In **Billing → Branding**, set a business name, accent colour and footer. Only the owner can change these. PDFs use current branding when downloaded. Store a copy externally if you need the original appearance. The embedded Noto Sans font covers Latin text.
+2. In **Billing → Quotes**, create a quote, then set its invoice due date and convert it once before expiry. Quotes have no impact on receivables. Download PDFs for quotes, issued invoices and credit notes. Conversion records a manual decision and does not collect a customer signature.
+3. Direct invoices and quotes support USD, EUR, GBP, AED, INR, CAD and AUD. Deals remain USD. Dashboard, customer summary and billing figures are filtered by reporting currency, with no FX conversion. Invoice and payment lists show each document in its own currency. The payment list records gross receipts. Net invoiced excludes credits and collected totals exclude unapplied amounts owed back to customers.
+4. In an invoice, select **Repeat monthly**. Choose the first future issue date and payment terms. Each generated invoice copies the original line items, currency, discount and tax. The API checks on startup and every minute, catching up at most 100 documents per run. The original day is restored after short months. **Billing → Recurring** lists active schedules and lets Finance stop future issues. Stopping leaves existing invoices intact.
+5. **Issue credit** reduces the invoice value. When a credit brings that value below funds already received, **Record refund** lets Finance record an external return of funds up to the refundable amount. No payment processor is connected. Credits are gross amount adjustments without itemized tax reversals. The application does not certify statutory compliance.
+6. **Billing → Ageing** groups open balances by days past due in UTC. Due-today items are current. **Reminders** automatically lists unpaid items from their due date. Open draft launches a mail client for review. Mark reviewed suppresses the item for seven days. Settled balances leave the queue. Refresh after a date change or background job. No emails are sent by the service.
+
+### Upgrade from 0.3
+
+Back up the database and stop the old API. Start one upgraded process to apply api/billing.sql. Existing invoices default to USD with no discount. Confirm balances and test a PDF before enabling schedules or scaling out. Keep the application working directory at the project root so the font files are available. Do not run older payment handlers against the new ledger.
 
 ## Sales workflow
 
@@ -61,7 +76,7 @@ The workspace owner opens **Team**, enters a work email, chooses a role and crea
 | --- | --- |
 | Viewer | Read all workspace CRM and financial records, print invoices and export invoice CSV |
 | Sales | Viewer access plus customer creation, deal creation, stage and close-date changes, interaction logging and shared task management |
-| Finance | Viewer access plus issuing invoices and recording payments |
+| Finance | Viewer access plus quotes, invoicing, payments, credits, refund records, schedules and reminder review |
 | Owner | All permissions, invitations, member management and activity history |
 
 The API checks current permissions on every write. Refresh open browser tabs after a role change to update controls. Removing a member invalidates all their sessions. Previously loaded or downloaded data cannot be retracted. Owner access cannot be assigned or removed through the Team screen.
@@ -76,7 +91,7 @@ Back up the database and stop older API instances before upgrading. Old versions
 
 Next.js App Router serves the React client and forwards /api to NestJS. The API uses PostgreSQL via pg, with PGlite available for local use. SQL in api/schema.sql initializes a fresh database. Passwords use scrypt. A hashed, opaque session token maps each signed-in account to a workspace. Composite foreign keys prevent references to customers or invoices in another workspace. Transactions lock deals during conversion and invoices during payment entry. Reusing the same payment UUID and payload replays the result. Manual payments only record external receipts.
 
-Amounts are positive integer USD cents. The API calculates tax in basis points once on the subtotal and rounds to the nearest cent. The maximum invoice total is $20 million. Invoice numbers are global and can have gaps. The app has no jurisdiction-specific tax or invoice compliance features.
+Amounts use integer hundredths of the document currency. Percentage inputs use basis points. The API rounds the discount first, subtracts it from the subtotal and rounds tax on that amount. The subtotal and total are capped at 20 million currency units. Invoice numbers are global and can have gaps. The app has no jurisdiction-specific tax or invoice compliance features.
 
 The automated integration scenario covers authorization, cross-workspace writes and reads, invalid conversion, duplicate issuance, locked deals, rounding, replay, concurrent settlement, overpayment and logout. GitHub Actions builds and tests with PostgreSQL 17 and builds the image on push and pull request.
 
@@ -88,4 +103,4 @@ infra/fargate.yaml defines a CloudFormation ECS service, task and log group. It 
 
 ## Release boundaries
 
-This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination for the remaining workspace data, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Invoice email, payment processing, subscription billing, refunds, credit notes and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.
+This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination for the remaining workspace data, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Outbound email delivery, payment processing, automated money transfers, SaaS subscription billing and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.

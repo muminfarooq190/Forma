@@ -265,9 +265,10 @@ export function Customers({ ctx, selected }) {
             <span>
               {money(
                 sum(
-                  invoices.filter((v) => v.client === row.id),
+                  ctx.reported.filter((v) => v.client === row.id),
                   "balance",
                 ),
+                ctx.currency,
               )}{" "}
               due
               <small>
@@ -280,6 +281,7 @@ export function Customers({ ctx, selected }) {
       </List>
     );
   const bills = invoices.filter((i) => i.client === c.id),
+    selectedBills = bills.filter((v) => v.currency === ctx.currency),
     deals = data.deals.filter((d) => d.client === c.id);
   return (
     <div className="profile">
@@ -306,13 +308,15 @@ export function Customers({ ctx, selected }) {
                 "amount",
               ),
             ],
-            ["Invoiced", sum(bills, "total")],
-            ["Collected", sum(bills, "paid")],
-            ["Outstanding", sum(bills, "balance")],
+            ["Net invoiced", sum(selectedBills, "net")],
+            ["Collected", sum(selectedBills, "paid")],
+            ["Outstanding", sum(selectedBills, "balance")],
           ].map(([k, n]) => (
             <div key={k}>
               <small>{k}</small>
-              <strong>{money(n)}</strong>
+              <strong>
+                {money(n, k === "Open pipeline" ? "USD" : ctx.currency)}
+              </strong>
             </div>
           ))}
         </div>
@@ -348,9 +352,9 @@ export function Customers({ ctx, selected }) {
                   INV-{b.number}
                 </button>
                 <span>
-                  {money(b.total)}
+                  {money(b.total, b.currency)}
                   <small>
-                    {b.status} · {money(b.balance)} due
+                    {b.status} · {money(b.balance, b.currency)} due
                   </small>
                 </span>
               </div>
@@ -373,7 +377,10 @@ export function Customers({ ctx, selected }) {
                   >
                     INV-{bills.find((b) => b.id === p.invoice).number}
                   </button>
-                  {money(p.amount)}
+                  {money(
+                    p.amount,
+                    bills.find((b) => b.id === p.invoice).currency,
+                  )}
                 </div>
               ))}
           </section>

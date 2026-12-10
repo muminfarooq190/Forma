@@ -23,7 +23,7 @@ const command = z.discriminatedUnion("type", [
 export function authorize(w: Actor, action: string) {
   const permitted: Record<string, string[]> = {
     Sales: ["client", "deal", "stage", "crm"],
-    Finance: ["invoice", "payment"],
+    Finance: ["invoice", "payment", "billing"],
   };
   if (w.role !== "Owner" && !permitted[w.role]?.includes(action))
     throw new ForbiddenException("Your role does not allow this action");

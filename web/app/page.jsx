@@ -1,4 +1,5 @@
 "use client";
+import { Billing, InvoiceDetail, Currency } from "./billing";
 import { Customers, Tasks, Board } from "./crm";
 import { Team, Activity } from "./team";
 import { useState, useEffect, useRef } from "react";
@@ -17,7 +18,7 @@ import {
   ChevronRight,
   LogOut,
   X,
-  Printer,
+  Landmark,
   Building2,
   Banknote,
   Clock3,
@@ -32,16 +33,18 @@ const nav = {
   Pipeline: Columns3,
   Tasks: ListChecks,
   Invoices: ReceiptText,
+  Billing: Landmark,
   Payments: Wallet,
   Team: UsersRound,
   Activity: History,
 };
 const stages = ["Lead", "Qualified", "Proposal", "Won", "Lost"];
 const colors = ["#7155ed", "#ae9bff", "#46b7bd", "#18a67a", "#e05764"];
-const money = (n) =>
+const money = (n, currency = "USD") =>
   new Intl.NumberFormat("en-US", {
     style: "currency",
-    currency: "USD",
+    currency,
+    currencyDisplay: currency === "USD" ? "symbol" : "code",
     minimumFractionDigits: n % 100 ? 2 : 0,
   }).format(n / 100);
 const date = (s) =>
@@ -111,7 +114,8 @@ function Customer({ c }) {
     </span>
   );
 }
-function Chart({ invoices }) {
+function Chart({ invoices, currency }) {
+  const fmt = (n) => money(n, currency);
   const [period, set] = useState(6);
   const now = new Date();
   const bars = Array.from({ length: period }, (_, i) => {
@@ -125,7 +129,7 @@ function Chart({ invoices }) {
       month: d.toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
       paid: sum(list, "paid"),
       balance: sum(list, "balance"),
-      total: sum(list, "total"),
+      total: sum(list, "net"),
     };
   });
   const max = Math.max(100, ...bars.map((b) => b.total)),
@@ -134,7 +138,7 @@ function Chart({ invoices }) {
   return (
     <section className="chart">
       <header>
-        <h2>Invoice volume</h2>
+        <h2>Net invoice volume</h2>
         <select
           aria-label="Chart period"
           value={period}
@@ -164,7 +168,7 @@ function Chart({ invoices }) {
               {Intl.NumberFormat("en-US", {
                 notation: "compact",
                 style: "currency",
-                currency: "USD",
+                currency,
                 maximumFractionDigits: 1,
               }).format((ceil * n) / 400)}
             </small>
@@ -175,18 +179,18 @@ function Chart({ invoices }) {
             className="bar"
             key={b.month}
             tabIndex={0}
-            aria-label={b.month + " " + money(b.total)}
+            aria-label={b.month + " " + fmt(b.total)}
           >
             <div style={{ height: (b.total / ceil) * 100 + "%" }}>
               <div style={{ height: (b.paid / (b.total || 1)) * 100 + "%" }} />
             </div>
             <small>{b.month}</small>
             <aside>
-              {b.month} · {money(b.total)}
+              {b.month} · {fmt(b.total)}
               <br />
-              Collected {money(b.paid)}
+              Collected {fmt(b.paid)}
               <br />
-              Open {money(b.balance)}
+              Open {fmt(b.balance)}
             </aside>
           </div>
         ))}
@@ -242,7 +246,7 @@ function Pipeline({ deals, go }) {
     </section>
   );
 }
-function Lines({ items, set }) {
+function Lines({ items, set, currency }) {
   return (
     <>
       {items.map((item, i) => (
@@ -250,7 +254,7 @@ function Lines({ items, set }) {
           {["description", "qty", "rate"].map((k, j) => (
             <Field
               key={k}
-              label={["Description", "Qty", "Rate ($)"][j]}
+              label={["Description", "Qty", "Rate (" + currency + ")"][j]}
               type={j ? "number" : "text"}
               min={j === 1 ? 1 : 0.01}
               step={j === 1 ? 1 : 0.01}
@@ -285,6 +289,9 @@ function Lines({ items, set }) {
 }
 export default function Home() {
   const [code, join] = useState("");
+  const [currency, setCurrency] = useState("USD"),
+    [unit, setUnit] = useState("USD"),
+    [discount, setDiscount] = useState(0);
   const [selected, selectClient] = useState(null);
   const [data, set] = useState(),
     [page, change] = useState("Overview"),
@@ -326,6 +333,8 @@ export default function Home() {
     choose(r);
     show(m);
     rate(0);
+    setDiscount(0);
+    setUnit(r?.title ? "USD" : currency);
     paymentKey.current = crypto.randomUUID();
     lines([
       {
@@ -456,24 +465,33 @@ export default function Home() {
     });
   const client = (id) => clients.find((c) => c.id === id);
   const invoices = data.invoices.map((v) => {
-    const paid = sum(
-        payments.filter((p) => p.invoice === v.id),
-        "amount",
-      ),
-      balance = v.total - paid;
+    const net = v.total - v.credits,
+      paid = Math.min(net, v.paid - v.refunded);
     return {
       ...v,
+      net,
+      received: v.paid,
       paid,
-      balance,
-      status: !balance
-        ? "Paid"
-        : v.due < day()
-          ? "Overdue"
-          : paid
-            ? "Partial"
-            : "Open",
+      status: v.refundable
+        ? "Refund due"
+        : !v.balance
+          ? v.credits
+            ? "Credited"
+            : "Paid"
+          : v.days_late > 0
+            ? "Overdue"
+            : paid
+              ? "Partial"
+              : "Open",
     };
   });
+  const reported = invoices.filter((v) => v.currency === currency);
+  const billing = (body, done) =>
+    run(async () => {
+      const r = await api("billing", body);
+      await refresh();
+      done?.(r);
+    });
   const invoice = (id) => invoices.find((v) => v.id === id),
     v = invoice(record?.id);
   const matches = (...a) =>
@@ -489,6 +507,11 @@ export default function Home() {
       done?.();
     });
   const ctx = {
+    billing,
+    owner,
+    currency,
+    setCurrency,
+    reported,
     data,
     api,
     search,
@@ -511,7 +534,7 @@ export default function Home() {
     mutate,
   };
   const overview = page === "Overview";
-  const list = invoices
+  const list = (overview ? reported : invoices)
     .filter(
       (i) =>
         (filter === "All" || i.status === filter) &&
@@ -525,6 +548,7 @@ export default function Home() {
         ? "deal"
         : "invoice";
   const sub = items.reduce((s, i) => s + cents(i.rate) * Number(i.qty), 0);
+  const taxable = sub - Math.round((sub * cents(discount)) / 10000);
   const submit = (b) => {
     if (modal === "customer") mutate({ ...b, type: "client" });
     if (modal === "deal")
@@ -535,9 +559,11 @@ export default function Home() {
         expected_close: b.expected_close || undefined,
         amount: cents(b.amount),
       });
-    if (modal === "invoice")
-      mutate({
-        type: "invoice",
+    if (modal === "invoice" || modal === "quote") {
+      const doc = {
+        currency: unit,
+        discount: cents(discount),
+        tax_label: b.tax_label,
         deal: record?.title ? record.id : undefined,
         client: record?.client || b.client,
         due: b.due,
@@ -547,7 +573,14 @@ export default function Home() {
           qty: Number(i.qty),
           rate: cents(i.rate),
         })),
-      });
+      };
+      if (modal === "quote")
+        billing({ ...doc, type: "quote", id: paymentKey.current }, () => {
+          setCurrency(unit);
+          show("");
+        });
+      else mutate({ ...doc, type: "invoice" });
+    }
     if (modal === "Payment")
       mutate({
         type: "payment",
@@ -558,7 +591,7 @@ export default function Home() {
   };
   function exportCSV() {
     const csv = [
-      "Invoice,Customer,Issued,Due,Total USD,Balance USD,Status",
+      "Invoice,Customer,Issued,Due,Currency,Total,Credits,Refunds,Balance,Status",
       ...list.map((i) =>
         [
           "INV-" + i.number,
@@ -569,7 +602,10 @@ export default function Home() {
             '"',
           i.issued,
           i.due,
+          i.currency,
           (i.total / 100).toFixed(2),
+          (i.credits / 100).toFixed(2),
+          (i.refunded / 100).toFixed(2),
           (i.balance / 100).toFixed(2),
           i.status,
         ].join(","),
@@ -661,9 +697,12 @@ export default function Home() {
         <article>
           <header className="heading">
             <h1>{page}</h1>
+            {(overview || page === "Customers") && (
+              <Currency value={currency} set={setCurrency} />
+            )}
             {canCreate &&
               !selected &&
-              !["Team", "Activity", "Tasks"].includes(page) && (
+              !["Team", "Activity", "Tasks", "Billing"].includes(page) && (
                 <button className="primary" onClick={() => open(action)}>
                   <Plus size={17} />
                   New {action}
@@ -677,17 +716,18 @@ export default function Home() {
           {owner && page === "Activity" && (
             <Activity data={data} matches={matches} />
           )}
+          {page === "Billing" && <Billing ctx={ctx} />}
           {overview && (
             <>
               <div className="metrics">
                 {[
-                  ["Total invoiced", sum(invoices, "total"), ReceiptText],
-                  ["Collected", sum(invoices, "paid"), Banknote],
-                  ["Outstanding", sum(invoices, "balance"), Clock3],
+                  ["Net invoiced", sum(reported, "net"), ReceiptText],
+                  ["Collected", sum(reported, "paid"), Banknote],
+                  ["Outstanding", sum(reported, "balance"), Clock3],
                   [
                     "Overdue",
                     sum(
-                      invoices.filter((i) => i.status === "Overdue"),
+                      reported.filter((i) => i.status === "Overdue"),
                       "balance",
                     ),
                     CircleAlert,
@@ -698,12 +738,12 @@ export default function Home() {
                       {label}
                       <Icon size={18} />
                     </header>
-                    <strong>{money(value)}</strong>
+                    <strong>{money(value, currency)}</strong>
                   </section>
                 ))}
               </div>
               <div className="charts">
-                <Chart invoices={invoices} />
+                <Chart invoices={reported} currency={currency} />
                 <Pipeline deals={deals} go={() => go("Pipeline")} />
               </div>
             </>
@@ -723,11 +763,17 @@ export default function Home() {
                       value={filter}
                       onChange={(e) => select(e.target.value)}
                     >
-                      {["All", "Paid", "Partial", "Open", "Overdue"].map(
-                        (s) => (
-                          <option key={s}>{s}</option>
-                        ),
-                      )}
+                      {[
+                        "All",
+                        "Paid",
+                        "Partial",
+                        "Open",
+                        "Overdue",
+                        "Credited",
+                        "Refund due",
+                      ].map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
                     </select>
                     <button onClick={exportCSV}>
                       <Download size={16} />
@@ -766,8 +812,8 @@ export default function Home() {
                         <td>
                           <Badge s={i.status} />
                         </td>
-                        <td>{money(i.total)}</td>
-                        <td>{money(i.balance)}</td>
+                        <td>{money(i.total, i.currency)}</td>
+                        <td>{money(i.balance, i.currency)}</td>
                         <td>
                           <ChevronRight size={15} />
                         </td>
@@ -795,7 +841,7 @@ export default function Home() {
                         INV-{a.number}
                       </button>
                       {date(p.created)}
-                      <strong>{money(p.amount)}</strong>
+                      <strong>{money(p.amount, a.currency)}</strong>
                     </div>
                   )
                 );
@@ -829,56 +875,7 @@ export default function Home() {
             </header>
             {alert}
             {modal === "Invoice" ? (
-              <div className="detail">
-                <header>
-                  <strong>{w.name}</strong>
-                  <Badge s={v.status} />
-                </header>
-                {w.email}
-                <p>
-                  Bill to <b>{client(v.client).name}</b>
-                  <br />
-                  {client(v.client).email}
-                </p>
-                <p>
-                  Issued {date(v.issued)} · Due {date(v.due)}
-                </p>
-                {v.items.map((l, i) => (
-                  <div className="entry" key={i}>
-                    {l.description} · {l.qty} × {money(l.rate)}
-                    <b>{money(l.qty * l.rate)}</b>
-                  </div>
-                ))}
-                <p>
-                  Tax {v.tax / 100}% ·{" "}
-                  {money(
-                    v.total - v.items.reduce((s, l) => s + l.qty * l.rate, 0),
-                  )}
-                </p>
-                <header>
-                  Total (USD)<b>{money(v.total)}</b>
-                </header>
-                <header>
-                  Collected<b>{money(v.paid)}</b>
-                </header>
-                <header>
-                  Balance due<strong>{money(v.balance)}</strong>
-                </header>
-                <div className="actions">
-                  <button onClick={() => window.print()}>
-                    <Printer size={16} />
-                    Print / PDF
-                  </button>
-                  {finance && !!v.balance && (
-                    <button
-                      className="primary"
-                      onClick={() => open("Payment", v)}
-                    >
-                      Record payment
-                    </button>
-                  )}
-                </div>
-              </div>
+              <InvoiceDetail v={v} ctx={ctx} />
             ) : !clients.length && modal !== "customer" ? (
               <button className="primary" onClick={() => open("customer")}>
                 Add a customer first
@@ -893,7 +890,13 @@ export default function Home() {
                   </>
                 ) : modal === "Payment" ? (
                   <Field
-                    label={"Amount ($) · " + money(v.balance) + " remaining"}
+                    label={
+                      "Amount (" +
+                      v.currency +
+                      ") · " +
+                      money(v.balance, v.currency) +
+                      " remaining"
+                    }
                     name="amount"
                     type="number"
                     min=".01"
@@ -936,13 +939,44 @@ export default function Home() {
                       </>
                     ) : (
                       <>
-                        <Field
-                          label="Due date"
-                          name="due"
-                          type="date"
-                          defaultValue={day(14)}
-                        />
-                        <Lines items={items} set={lines} />
+                        <div className="duo">
+                          <Field
+                            label={
+                              modal === "quote" ? "Valid through" : "Due date"
+                            }
+                            name="due"
+                            type="date"
+                            defaultValue={day(14)}
+                            min={modal === "quote" ? day() : undefined}
+                          />
+                          <label>
+                            Currency
+                            <Currency
+                              value={unit}
+                              set={setUnit}
+                              disabled={!!record?.title}
+                              label="Document currency"
+                            />
+                          </label>
+                        </div>
+                        <Lines items={items} set={lines} currency={unit} />
+                        <div className="duo">
+                          <Field
+                            label="Discount (%)"
+                            type="number"
+                            min="0"
+                            max="100"
+                            step=".01"
+                            value={discount}
+                            onChange={(e) => setDiscount(e.target.value)}
+                          />
+                          <Field
+                            name="tax_label"
+                            label="Tax name"
+                            maxLength={30}
+                            defaultValue="Tax"
+                          />
+                        </div>
                         <Field
                           label="Tax (%)"
                           type="number"
@@ -953,10 +987,12 @@ export default function Home() {
                           onChange={(e) => rate(e.target.value)}
                         />
                         <header>
-                          Total (USD)
+                          Total ({unit})
                           <strong>
                             {money(
-                              sub + Math.round((sub * cents(tax)) / 10000),
+                              taxable +
+                                Math.round((taxable * cents(tax)) / 10000),
+                              unit,
                             )}
                           </strong>
                         </header>
