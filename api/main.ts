@@ -18,16 +18,26 @@ import {
 } from "@nestjs/common";
 import { Pool, types } from "pg";
 import { PGlite } from "@electric-sql/pglite";
-import { readFileSync } from "node:fs";
+import { databaseConfig } from "./database-config";
+import { migrate } from "./migrations";
 import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { authorize, audit, manage, join, hash, Query } from "./team";
 import { seed } from "./seed";
 const env = process.env;
+if (env.DATABASE_REQUIRE_TLS === "1" && !env.DATABASE_URL) {
+  throw new Error("Set DATABASE_URL for a TLS-enabled deployment");
+}
 types.setTypeParser(1082, (s) => s);
 const pool = env.DATABASE_URL
-  ? new Pool({ connectionString: env.DATABASE_URL })
+  ? new Pool(
+      databaseConfig(
+        env.DATABASE_URL,
+        env.DATABASE_CA_PEM,
+        env.DATABASE_REQUIRE_TLS === "1",
+      ),
+    )
   : null;
 if (!pool && !env.LOCAL_DB) throw Error("Set DATABASE_URL or LOCAL_DB");
 const local = pool ? null : new PGlite(env.LOCAL_DB);
@@ -112,7 +122,9 @@ setInterval(() => limits.clear(), 60000).unref();
 class Api {
   @Get("health") async health() {
     await q("select 1");
-    return { ok: true };
+    return env.FORMA_RELEASE_DIGEST
+      ? { ok: true, release: env.FORMA_RELEASE_DIGEST }
+      : { ok: true };
   }
   @Post("session") async login(
     @Req() req: any,
@@ -391,19 +403,8 @@ class Api {
 @Module({ controllers: [Api] })
 class App {}
 async function start() {
-  const sql = readFileSync("api/schema.sql", "utf8");
-  if (local) await local.exec(sql);
-  else await pool!.query(sql);
-  const crmSql = readFileSync("api/crm.sql", "utf8");
-  if (local) await local.exec(crmSql);
-  else await pool!.query(crmSql);
+  await migrate(pool ?? local!);
   if (env.SEED_DEMO === "1") await transaction(seed);
-  const teamSql = readFileSync("api/team.sql", "utf8");
-  if (local) await local.exec(teamSql);
-  else await pool!.query(teamSql);
-  const billingSql = readFileSync("api/billing.sql", "utf8");
-  if (local) await local.exec(billingSql);
-  else await pool!.query(billingSql);
   let running = false;
   const tick = async () => {
     if (running) return;

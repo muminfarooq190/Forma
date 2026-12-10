@@ -6,12 +6,16 @@ Parameters:
   Image:
     Type: String
     Description: ECR image URI including immutable digest
+    AllowedPattern: '^.+@sha256:[a-f0-9]{64}$'
   ExecutionRole:
     Type: String
     Description: Role ARN for pulling images, logging and reading the database secret
   DatabaseSecret:
     Type: String
     Description: Secrets Manager ARN holding a PostgreSQL URL as plain text
+  DatabaseCASecret:
+    Type: String
+    Description: Secrets Manager ARN containing the database CA certificate bundle in PEM format
   PrivateSubnets:
     Type: List<AWS::EC2::Subnet::Id>
   SecurityGroup:
@@ -31,15 +35,25 @@ Resources:
       NetworkMode: awsvpc
       Cpu: '512'
       Memory: '1024'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
       ExecutionRoleArn: !Ref ExecutionRole
       ContainerDefinitions:
         - Name: api
           Image: !Ref Image
           Essential: true
           Command: [node, dist/main.js]
+          Environment:
+            - Name: FORMA_RELEASE_DIGEST
+              Value: !Select [1, !Split ['@', !Ref Image]]
+            - Name: DATABASE_REQUIRE_TLS
+              Value: '1'
           Secrets:
             - Name: DATABASE_URL
               ValueFrom: !Ref DatabaseSecret
+            - Name: DATABASE_CA_PEM
+              ValueFrom: !Ref DatabaseCASecret
           HealthCheck:
             Command: [CMD, node, -e, "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1))"]
             Interval: 15
@@ -87,3 +101,10 @@ Resources:
           AssignPublicIp: DISABLED
           SecurityGroups: [!Ref SecurityGroup]
           Subnets: !Ref PrivateSubnets
+Outputs:
+  ServiceName:
+    Value: !GetAtt Service.Name
+  TaskDefinitionArn:
+    Value: !Ref Task
+  ImageUri:
+    Value: !Ref Image

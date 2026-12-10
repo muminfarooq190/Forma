@@ -1,0 +1,117 @@
+// Read-only probes can target staging. The billing exercise uses the disposable local database.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+const base = new URL(process.argv[2] ?? "http://127.0.0.1:3000");
+const exercise = process.argv.includes("--exercise");
+assert(
+  ["http:", "https:"].includes(base.protocol) &&
+    !base.username &&
+    !base.password,
+);
+if (exercise)
+  assert(
+    ["127.0.0.1", "localhost"].includes(base.hostname),
+    "The billing exercise requires a local stack",
+  );
+
+async function request(path, status, { cookie, body } = {}) {
+  const response = await fetch(new URL(path, base), {
+    method: body ? "POST" : "GET",
+    headers: {
+      ...(cookie ? { cookie } : {}),
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: "manual",
+    signal: AbortSignal.timeout(8000),
+  });
+  assert.equal(response.status, status, `${path} returned ${response.status}`);
+  return response;
+}
+
+async function probe() {
+  assert.match(await (await request("/", 200)).text(), /<title>Forma/);
+  const health = await (await request("/api/health", 200)).json();
+  assert.equal(health.ok, true);
+  if (process.env.EXPECTED_RELEASE_DIGEST)
+    assert.equal(
+      health.release,
+      process.env.EXPECTED_RELEASE_DIGEST,
+      "The staging URL is serving another release",
+    );
+  await request("/api/workspace", 401);
+}
+
+for (let attempt = 1; ; attempt++) {
+  try {
+    await probe();
+    break;
+  } catch (error) {
+    if (attempt === 10) throw error;
+    await delay(1500);
+  }
+}
+console.log("Web page, proxied database health and signed-out access passed.");
+if (exercise) {
+  const session = await request("/api/session", 201, {
+    body: {
+      name: "Smoke test",
+      email: randomUUID() + "@example.test",
+      password: randomUUID(),
+    },
+  });
+  const sessionCookie = session.headers
+    .getSetCookie()
+    .find((c) => c.startsWith("forma="));
+  assert.ok(sessionCookie && /httponly/i.test(sessionCookie));
+  const cookie = sessionCookie.split(";")[0];
+  const create = async (body) =>
+    (await request("/api/action", 201, { cookie, body })).json();
+  const customer = await create({
+    type: "client",
+    name: "Example Co",
+    contact: "Test",
+    email: "customer@example.test",
+  });
+  const invoice = await create({
+    type: "invoice",
+    client: customer.id,
+    currency: "EUR",
+    discount: 1000,
+    tax: 2000,
+    due: new Date().toISOString().slice(0, 10),
+    items: [{ description: "Consulting", qty: 2, rate: 2500 }],
+  });
+  const pdf = await request("/api/documents/invoice/" + invoice.id, 200, {
+    cookie,
+  });
+  assert.match(pdf.headers.get("content-type"), /^application\/pdf/);
+  assert.equal(
+    Buffer.from(await pdf.arrayBuffer())
+      .subarray(0, 5)
+      .toString(),
+    "%PDF-",
+  );
+  const payment = {
+    type: "payment",
+    id: randomUUID(),
+    invoice: invoice.id,
+    amount: 1400,
+  };
+  await create(payment);
+  await create(payment);
+  const state = await (await request("/api/workspace", 200, { cookie })).json();
+  const entry = state.invoices.find((v) => v.id === invoice.id);
+  assert.deepEqual(
+    [entry.currency, entry.total, entry.balance],
+    ["EUR", 5400, 4000],
+  );
+  assert.equal(state.payments.length, 1);
+  await request("/api/logout", 201, { cookie, body: {} });
+  await request("/api/workspace", 401, { cookie });
+  console.log(
+    "Sign-up, authenticated billing, PDF download, payment replay and sign-out passed.",
+  );
+}

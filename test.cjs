@@ -364,11 +364,20 @@ test("upgrade preserves existing owners and sessions on repeated startup", async
     await db.exec(readFileSync("api/schema.sql", "utf8"));
     await db.exec(`insert into workspace(name,email,password) values ('Legacy','old@example.org','original');
  insert into sessions select 'fixture',id,now()+interval '1 hour' from workspace;`);
-    const migration = readFileSync("api/team.sql", "utf8");
-    await db.exec(migration);
-    await db.exec(readFileSync("api/crm.sql", "utf8"));
-    await db.exec(migration);
-    await db.exec(readFileSync("api/crm.sql", "utf8"));
+    const { migrate } = require("./dist/migrations");
+    await migrate(db);
+    const recorded = await db.query(
+      "select * from forma_migrations order by version",
+    );
+    assert.deepEqual(
+      recorded.rows.map((r) => r.version),
+      ["001", "002", "003", "004"],
+    );
+    await migrate(db);
+    assert.deepEqual(
+      (await db.query("select * from forma_migrations order by version")).rows,
+      recorded.rows,
+    );
     const { rows } = await db.query(
       "select a.role,w.password from sessions s join accounts a on a.tenant=s.tenant and a.id=s.account_id join workspace w on w.id=a.tenant where digest='fixture'",
     );
@@ -469,6 +478,60 @@ test(
       }
       await pool.query("delete from schedules where tenant=$1", [tenant]);
       await pool.end();
+    }
+  },
+);
+
+test("staging database configuration verifies TLS and rejects conflicting URL options", () => {
+  const { databaseConfig } = require("./dist/database-config");
+  const url = "postgres://example.invalid/app";
+  assert.deepEqual(databaseConfig(url), { connectionString: url });
+  assert.deepEqual(databaseConfig(url, "test CA", true).ssl, {
+    ca: "test CA",
+    rejectUnauthorized: true,
+  });
+  assert.throws(() => databaseConfig(url, "", true), /DATABASE_CA_PEM/);
+  assert.throws(
+    () => databaseConfig(url + "?sslmode=no-verify", "test CA", true),
+    /URL hostname/,
+  );
+});
+
+test(
+  "two PostgreSQL processes can initialize a fresh schema concurrently",
+  { skip: !process.env.TEST_DATABASE_URL },
+  async () => {
+    const { Pool } = require("pg");
+    const { migrate } = require("./dist/migrations");
+    const schema = "forma_ci_" + randomUUID().replaceAll("-", "");
+    const admin = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    const replicas = new Pool({
+      connectionString: process.env.TEST_DATABASE_URL,
+      options: "-c search_path=" + schema,
+      max: 2,
+    });
+    try {
+      await admin.query("create schema " + schema);
+      await Promise.all([migrate(replicas), migrate(replicas)]);
+      assert.equal(
+        (
+          await replicas.query(
+            "select count(*)::int as n from forma_migrations",
+          )
+        ).rows[0].n,
+        4,
+      );
+      await replicas.query(
+        "update forma_migrations set checksum='changed' where version='002'",
+      );
+      await assert.rejects(migrate(replicas), /002.*differs/);
+    } finally {
+      await replicas.end();
+      try {
+        await admin.query("drop schema if exists " + schema + " cascade");
+      } finally {
+        await admin.end();
+      }
     }
   },
 );

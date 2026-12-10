@@ -1,10 +1,27 @@
 name: Verify Forma
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy_staging:
+        description: Deploy the verified image to the configured AWS staging stack
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      image_id: ${{ steps.image.outputs.id }}
+    env:
+      FORMA_IMAGE: forma-ci:${{ github.sha }}
+      COMPOSE_PROJECT_NAME: forma_ci_${{ github.run_id }}_${{ github.run_attempt }}
+      SEED_DEMO: '0'
     services:
       postgres:
         image: postgres:17
@@ -14,6 +31,8 @@ jobs:
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -23,4 +42,86 @@ jobs:
       - run: npm test
         env:
           TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
-      - run: docker compose config -q && docker build -t forma:test .
+      - name: Validate the staging template and deployment script
+        run: |
+          pipx run --spec cfn-lint==1.62.0 cfn-lint -r us-east-1 -t infra/fargate.yaml
+          bash -n scripts/deploy-staging.sh
+      - name: Build the Linux image
+        id: image
+        run: |
+          docker compose config --quiet
+          docker buildx build --platform linux/amd64 --provenance=false --load --tag "$FORMA_IMAGE" .
+          echo "id=$(docker image inspect "$FORMA_IMAGE" --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+      - name: Exercise the running web, API and database containers
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 180
+          node scripts/smoke.mjs http://127.0.0.1:3000 --exercise
+      - name: Show container diagnostics on failure
+        if: failure()
+        run: |
+          docker compose ps --all
+          docker compose logs --tail 100
+      - name: Remove the disposable CI stack
+        if: always()
+        run: docker compose down --volumes
+      - name: Export the verified image for staging
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && github.ref == 'refs/heads/main'
+        run: docker save "$FORMA_IMAGE" | gzip -1 > "$RUNNER_TEMP/forma-image.tar.gz"
+      - name: Transfer the image to the deploy job
+        if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: forma-staging-image
+          path: ${{ runner.temp }}/forma-image.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  deploy-staging:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    concurrency:
+      group: forma-staging-deploy
+      cancel-in-progress: false
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      CFN_STACK: ${{ vars.CFN_STACK }}
+      CFN_ROLE_ARN: ${{ vars.CFN_ROLE_ARN }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      TASK_EXECUTION_ROLE: ${{ vars.TASK_EXECUTION_ROLE }}
+      DATABASE_SECRET: ${{ vars.DATABASE_SECRET }}
+      DATABASE_CA_SECRET: ${{ vars.DATABASE_CA_SECRET }}
+      PRIVATE_SUBNETS: ${{ vars.PRIVATE_SUBNETS }}
+      TASK_SECURITY_GROUP: ${{ vars.TASK_SECURITY_GROUP }}
+      TARGET_GROUP: ${{ vars.TARGET_GROUP }}
+      STAGING_URL: ${{ vars.STAGING_URL }}
+      EXPECTED_IMAGE_ID: ${{ needs.verify.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: forma-staging-image
+          path: ${{ runner.temp }}
+      - name: Assume the staging deployment role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: forma-${{ github.run_id }}
+      - name: Publish, deploy and verify the staging service
+        run: bash scripts/deploy-staging.sh

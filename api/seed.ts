@@ -5,6 +5,10 @@ export async function seed(q: (s: string, a?: any[]) => Promise<any[]>) {
     ["sample." + scryptSync("forma-demo-2026", "sample", 64).toString("hex")],
   );
   if (!w) return;
+  await q(
+    "insert into accounts(tenant,id,email,role) values($1,$1,'demo@forma.test','Owner')",
+    [w.id],
+  );
   const companies = [
     "Linear",
     "Vercel",

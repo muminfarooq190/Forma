@@ -1,3 +1,4 @@
+name: forma
 services:
   db:
     image: postgres:17-alpine
@@ -8,35 +9,42 @@ services:
     volumes:
       - data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U forma"]
+      test: ["CMD", "pg_isready", "-U", "forma"]
       interval: 3s
       timeout: 3s
       retries: 20
   api:
+    image: ${FORMA_IMAGE:-forma:local}
     build: .
-    command: ["node","dist/main.js"]
+    command: ["node", "dist/main.js"]
     environment:
       DATABASE_URL: postgres://forma:localonly@db:5432/forma
       INSECURE_LOCAL: "1"
-      API_HOST: 0.0.0.0
-      SEED_DEMO: "1"
+      SEED_DEMO: ${SEED_DEMO:-1}
     depends_on:
       db:
         condition: service_healthy
+    # Web and API share the same network namespace, as they do in a Fargate task.
+    ports:
+      - "127.0.0.1:${FORMA_WEB_PORT:-3000}:3000"
     healthcheck:
-      test: ["CMD","node","-e","fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
       timeout: 4s
       retries: 15
+      start_period: 10s
   web:
-    build:
-      context: .
-      args:
-        API_ORIGIN: http://api:4000
+    image: ${FORMA_IMAGE:-forma:local}
+    pull_policy: never
+    network_mode: service:api
     depends_on:
       api:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+      start_period: 10s
 volumes:
   data:

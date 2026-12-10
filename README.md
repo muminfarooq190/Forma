@@ -1,12 +1,12 @@
 # Forma — B2B CRM and invoicing
 
-Version 0.4 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
+Version 0.5 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
 ## Run with Docker Compose
 
-From the extracted folder, run `docker compose up --build` and open http://localhost:3000. The database uses a persistent named volume. Stop with `docker compose down`. Compose enables local-only cookies and synthetic demo data. Keep this setup on your own machine.
+From the project root, run `docker compose build api`, then `docker compose up -d --wait` and open http://localhost:3000. Web and API use the same image. The database uses a persistent named volume. Stop with `docker compose down`. Compose enables local-only cookies and synthetic demo data. Keep this setup on your own machine.
 
 Sign in with **demo@forma.test** and **forma-demo-2026**, or select Create a workspace to start empty. All seeded company activity and contacts are fictional.
 
@@ -85,7 +85,7 @@ The API checks current permissions on every write. Refresh open browser tabs aft
 
 ### Upgrade from 0.1
 
-Back up the database and stop older API instances before upgrading. Old versions do not enforce roles. Start one new API process first. It applies api/team.sql after schema initialization and demo seeding, backfills existing owner accounts and binds legacy sessions to them. Confirm owner access before inviting members. Do not run older binaries against the upgraded schema. Restore the pre-upgrade database together with the old build for rollback.
+Back up the database and stop older API instances before upgrading. Old versions do not enforce roles. Start one new API process first. The startup migrations backfill existing owner accounts and bind legacy sessions to them. Confirm owner access before inviting members. Do not run older binaries against the upgraded schema. Restore the pre-upgrade database together with the old build for rollback.
 
 ## Implementation and integrity
 
@@ -95,12 +95,10 @@ Amounts use integer hundredths of the document currency. Percentage inputs use b
 
 The automated integration scenario covers authorization, cross-workspace writes and reads, invalid conversion, duplicate issuance, locked deals, rounding, replay, concurrent settlement, overpayment and logout. GitHub Actions builds and tests with PostgreSQL 17 and builds the image on push and pull request.
 
-## AWS staging template
+## AWS staging
 
-Build the default Dockerfile for linux/amd64 with its default API_ORIGIN. Push to a private ECR repository and use the digest for Image. The two containers share localhost in one Fargate task. Compose uses a different hostname and a separate web build.
-
-infra/fargate.yaml defines a CloudFormation ECS service, task and log group. It requires an existing ECS cluster, private subnets with egress or endpoints, an HTTPS ALB with an attached IP target group on port 3000 checking /api/health, and a security group allowing port 3000 only from the ALB. Supply an execution role with ECR, logging and secret access. Provide a Secrets Manager secret containing a full PostgreSQL URL. Configure verified database TLS with the appropriate RDS CA trust bundle in the image before staging. Allow database connections only from the task security group. Initialize the schema once before scaling. Review the CloudFormation change set, cost, log retention and rollback plan before deployment. The template starts one task and does not provision the network, ALB or database.
+The verification workflow starts the production image with PostgreSQL in Docker Compose and exercises customer creation, invoicing, PDF downloads, payment retries and logout through the web endpoint. The optional staging job promotes the same tested image to ECR and Fargate and verifies the running release through HTTPS. [Staging setup and rollback](infra/STAGING.md)
 
 ## Release boundaries
 
-This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, versioned database migrations, pagination for the remaining workspace data, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Outbound email delivery, payment processing, automated money transfers, SaaS subscription billing and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. The workflow builds a Docker image. A live Compose smoke test and AWS deployment still require environment validation.
+This is a development MVP. Before real customer use, add email delivery and verification, recovery and MFA, per-user rate limits, tamper-resistant audit storage and correction workflows, pagination for the remaining workspace data, backups and restore tests. The current workspace endpoint reads full lists. Sessions expire after 12 hours. The login throttle is per process and can group users behind the Next proxy. Outbound email delivery, payment processing, automated money transfers, SaaS subscription billing and accounting integrations are outside this release. Confirm invoice numbering, taxes, addresses and currencies against the target market. Live AWS deployment requires a configured staging account and environment.

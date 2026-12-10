@@ -5,3 +5,10 @@ dist
 .local
 *.log
 .git
+
+.github
+docs
+infra
+scripts
+test.cjs
+README.md
