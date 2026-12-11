@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Copy, UserPlus } from "lucide-react";
+import { PrivateLink } from "./private-link";
+import { UserPlus } from "lucide-react";
 const permissions = {
   Viewer: "View customers, deals, invoices and payments.",
   Sales:
@@ -13,13 +14,11 @@ function Roles() {
 }
 export function Team({ data, send, busy, matches }) {
   const [role, setRole] = useState("Viewer"),
-    [invite, setInvite] = useState(null),
-    [copied, copy] = useState(false);
+    [invite, setInvite] = useState(null);
   async function create(e) {
     e.preventDefault();
     const email = new FormData(e.currentTarget).get("email");
     setInvite(null);
-    copy(false);
     send({ type: "invite", email, role }, (r) =>
       setInvite({ email, link: location.origin + "/#join=" + r.code }),
     );
@@ -72,29 +71,10 @@ export function Team({ data, send, busy, matches }) {
         </form>
         <p>{permissions[role]}</p>
         {invite && (
-          <div className="share">
-            <label>
-              Private link for {invite.email}
-              <input
-                readOnly
-                value={invite.link}
-                onFocus={(e) => e.target.select()}
-              />
-            </label>
-            <button
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(invite.link);
-                  copy(true);
-                } catch {
-                  window.prompt("Copy this private link", invite.link);
-                }
-              }}
-            >
-              <Copy size={16} />
-              {copied ? "Copied" : "Copy link"}
-            </button>
-          </div>
+          <PrivateLink
+            label={"Private link for " + invite.email}
+            link={invite.link}
+          />
         )}
       </section>
       <section>

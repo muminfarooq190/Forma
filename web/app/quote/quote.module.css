@@ -1,0 +1,128 @@
+.page {
+  max-width: 730px;
+  margin: 0 auto;
+  padding: clamp(14px, 5vw, 64px) 14px;
+  color: #202638;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.sheet {
+  border-top: 5px solid;
+  padding: clamp(18px, 5vw, 40px);
+  box-shadow: 0 12px 40px #2630540a;
+  --muted: #58627a;
+}
+.heading {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 15px;
+  line-height: 1.6;
+}
+.heading h1 {
+  margin-top: 6px;
+  line-height: 1.25;
+}
+.heading div:last-child {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+}
+.heading b,
+.lines small,
+.receipt small {
+  display: block;
+  margin-top: 5px;
+}
+.sheet b {
+  color: #202638;
+  font-weight: 580;
+}
+.lines {
+  border-top: 1px solid var(--edge);
+  padding: 0;
+  margin: 28px 0 20px;
+}
+.lines li,
+.amounts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+.lines li {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.lines strong,
+.amounts dd {
+  margin: 0;
+  text-align: right;
+  max-width: 52%;
+  flex-shrink: 0;
+}
+.amounts {
+  max-width: 365px;
+  display: grid;
+  gap: 10px;
+  margin: 0 0 24px auto;
+  color: var(--muted);
+}
+.amounts > div:last-child {
+  border-top: 1px solid var(--edge);
+  padding-top: 15px;
+  margin-top: 5px;
+  color: #1d2334;
+  font-size: 18px;
+  font-weight: 680;
+  letter-spacing: -0.35px;
+}
+.footer {
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.response {
+  border-top: 1px solid var(--edge);
+  margin-top: 24px;
+  padding-top: 22px;
+}
+.response p {
+  margin: 7px 0 0;
+  font-size: 13px;
+}
+.response :global(.actions) {
+  justify-content: flex-end;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+}
+.response button:first-child {
+  color: #555e75;
+}
+.receipt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+@media (max-width: 540px) {
+  .heading div:last-child {
+    text-align: left;
+  }
+  .response :global(.actions) {
+    justify-content: space-between;
+  }
+  .response input {
+    font-size: 16px;
+  }
+}
+@media print {
+  .page {
+    display: block !important;
+    padding: 0;
+  }
+  .sheet {
+    border: none;
+    box-shadow: none;
+  }
+  .response form {
+    display: none;
+  }
+}

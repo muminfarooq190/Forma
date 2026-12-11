@@ -1,5 +1,12 @@
 import "reflect-metadata";
-import { billing, billingData, issueNext, fields, totals } from "./billing";
+import {
+  billing,
+  billingData,
+  issueNext,
+  fields,
+  totals,
+  reviewQuote,
+} from "./billing";
 import { documentPdf } from "./documents";
 import { readCrm, writeCrm } from "./crm";
 import { NestFactory } from "@nestjs/core";
@@ -211,6 +218,9 @@ class Api {
     return transaction(async (run) =>
       billing(run, await user(req, run, true), body),
     );
+  }
+  @Post("quote-review") async review(@Body() body: unknown) {
+    return transaction((run) => reviewQuote(run, body));
   }
   @Get("documents/:kind/:id") async download(@Req() req: any, @Res() res: any) {
     const result = await documentPdf(

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Download, ArrowRight } from "lucide-react";
+import { PrivateLink } from "./private-link";
+import { Download, ArrowRight, Link2, RefreshCw } from "lucide-react";
 export const currencies = ["USD", "EUR", "GBP", "INR", "AED", "CAD", "AUD"];
 export function Currency({
   value,
@@ -213,6 +214,104 @@ export function InvoiceDetail({ v, ctx }) {
     </div>
   );
 }
+function QuoteRow({ quote: q, ctx, invoice }) {
+  const { client, money, date, day, finance, billing, busy, open } = ctx;
+  const [link, setLink] = useState(null);
+  const active = !q.invoice && q.due >= day();
+  const status = q.invoice
+    ? "Converted"
+    : !active
+      ? "Expired"
+      : q.decision || (q.review_id ? "Awaiting response" : "Open");
+  const canConvert =
+    active &&
+    finance &&
+    (q.decision === "Accepted" || (!q.review_id && !q.decision));
+  function share() {
+    if (
+      q.review_id &&
+      !window.confirm(
+        "Replace this link? The previous link will stop working immediately.",
+      )
+    )
+      return;
+    billing({ type: "shareQuote", id: q.id, review_id: q.review_id }, (r) =>
+      setLink({ id: r.review_id, url: location.origin + "/quote#" + r.code }),
+    );
+  }
+  function revoke() {
+    if (window.confirm("Revoke customer access to Q-" + q.number + "?"))
+      billing({ type: "revokeQuote", id: q.id, review_id: q.review_id }, () =>
+        setLink(null),
+      );
+  }
+  return (
+    <div className="quoteRow">
+      <div className="entry">
+        <span>
+          <b>
+            Q-{q.number} · {client(q.client).name}
+          </b>
+          <small>Valid through {date(q.due)}</small>
+          {q.decision && (
+            <small>
+              {q.decision} by {q.respondent} ·{" "}
+              {new Date(q.decided_at).toLocaleString()}
+            </small>
+          )}
+        </span>
+        <strong>{money(q.total, q.currency)}</strong>
+        <span className={"badge " + status}>{status}</span>
+        {pdf("quote", q.id, "Quote PDF")}
+        {invoice && (
+          <button onClick={() => open("Invoice", invoice)}>
+            View invoice <ArrowRight size={15} />
+          </button>
+        )}
+        {finance && active && (
+          <div className="actions">
+            {!q.decision && (
+              <button disabled={busy} onClick={share}>
+                <Link2 size={16} />
+                {q.review_id ? "Replace link" : "Share quote"}
+              </button>
+            )}
+            {q.review_id && (
+              <button className="revoke" disabled={busy} onClick={revoke}>
+                Revoke link
+              </button>
+            )}
+          </div>
+        )}
+        {canConvert && (
+          <form
+            className="convert"
+            onSubmit={(e) => {
+              e.preventDefault();
+              billing({ type: "convert", id: q.id, due: fields(e).due }, (r) =>
+                open("Invoice", r),
+              );
+            }}
+          >
+            <label>
+              Invoice due
+              <input name="due" type="date" required defaultValue={day(14)} />
+            </label>
+            <button disabled={busy}>Convert to invoice</button>
+          </form>
+        )}
+      </div>
+      {finance && active && !q.decision && link && link.id === q.review_id && (
+        <PrivateLink
+          key={link.id}
+          link={link.url}
+          label="Copy this link now. Anyone with it can view and respond to this quote."
+        />
+      )}
+    </div>
+  );
+}
+
 export function Billing({ ctx }) {
   const {
     data,
@@ -225,7 +324,6 @@ export function Billing({ ctx }) {
     billing,
     busy,
     money,
-    day,
     date,
     currency,
     setCurrency,
@@ -282,7 +380,7 @@ export function Billing({ ctx }) {
   const quotes = data.quotes.filter(
     (q) =>
       q.currency === currency &&
-      matches("Q-" + q.number, client(q.client).name),
+      matches("Q-" + q.number, client(q.client).name, q.decision, q.respondent),
   );
   const schedules = data.schedules.filter((s) =>
     bills.some((v) => v.id === s.source),
@@ -383,57 +481,27 @@ export function Billing({ ctx }) {
         </section>
       )}
       {tab === "Quotes" && (
-        <section>
+        <section className="quotes">
           <header>
             <h2>Quotations · {currency}</h2>
-            {finance && (
-              <button className="primary" onClick={() => open("quote")}>
-                New quote
+            <div className="actions">
+              <button disabled={busy} onClick={ctx.refresh}>
+                <RefreshCw size={15} /> Refresh
               </button>
-            )}
-          </header>
-          {quotes.map((q) => (
-            <div className="entry" key={q.id}>
-              <span>
-                <b>
-                  Q-{q.number} · {client(q.client).name}
-                </b>
-                <small>Valid through {date(q.due)}</small>
-              </span>
-              <strong>{money(q.total, q.currency)}</strong>
-              {pdf("quote", q.id, "Quote PDF")}
-              {q.invoice ? (
-                <button onClick={() => open("Invoice", byId(q.invoice))}>
-                  View invoice <ArrowRight size={15} />
+              {finance && (
+                <button className="primary" onClick={() => open("quote")}>
+                  New quote
                 </button>
-              ) : q.due < day() ? (
-                <span className="badge Overdue">Expired</span>
-              ) : finance ? (
-                <form
-                  className="convert"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    billing(
-                      { type: "convert", id: q.id, due: fields(e).due },
-                      (r) => open("Invoice", r),
-                    );
-                  }}
-                >
-                  <label>
-                    Invoice due
-                    <input
-                      name="due"
-                      type="date"
-                      required
-                      defaultValue={day(14)}
-                    />
-                  </label>
-                  <button disabled={busy}>Convert to invoice</button>
-                </form>
-              ) : (
-                <span>Open</span>
               )}
             </div>
+          </header>
+          {quotes.map((q) => (
+            <QuoteRow
+              key={q.id}
+              quote={q}
+              ctx={ctx}
+              invoice={byId(q.invoice)}
+            />
           ))}
           {!quotes.length && <p>No matching quotes.</p>}
         </section>

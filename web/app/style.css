@@ -444,11 +444,15 @@ th:nth-child(6) {
   border-radius: 50%;
   background: currentColor;
 }
-.Paid {
+.Paid,
+.Accepted,
+.Converted {
   background: #e4f8ef;
   color: #10815a;
 }
-.Overdue {
+.Overdue,
+.Declined,
+.Expired {
   background: #ffebee;
   color: #c43b51;
 }
@@ -957,6 +961,27 @@ nav {
 .convert {
   align-items: end;
   flex-wrap: wrap;
+}
+.quotes > header {
+  flex-wrap: wrap;
+}
+.quoteRow {
+  border-top: 1px solid var(--edge);
+  margin-top: 14px;
+}
+.quoteRow .entry {
+  border: 0;
+  padding-bottom: 0;
+  gap: 12px 20px;
+}
+.quoteRow .entry > span:first-child {
+  max-width: min(330px, 100%);
+}
+.quoteRow .revoke {
+  color: #b43252;
+}
+.quoteRow .share {
+  margin-top: 14px;
 }
 .heading select {
   margin-right: auto;

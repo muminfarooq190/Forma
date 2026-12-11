@@ -1,4 +1,5 @@
 "use client";
+import { money, date } from "./format";
 import { Billing, InvoiceDetail, Currency } from "./billing";
 import { Customers, Tasks, Board } from "./crm";
 import { Team, Activity } from "./team";
@@ -40,20 +41,6 @@ const nav = {
 };
 const stages = ["Lead", "Qualified", "Proposal", "Won", "Lost"];
 const colors = ["#7155ed", "#ae9bff", "#46b7bd", "#18a67a", "#e05764"];
-const money = (n, currency = "USD") =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency,
-    currencyDisplay: currency === "USD" ? "symbol" : "code",
-    minimumFractionDigits: n % 100 ? 2 : 0,
-  }).format(n / 100);
-const date = (s) =>
-  new Date(s).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
 const day = (n = 0) =>
   new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 const cents = (n) => Math.round(Number(n) * 100);
@@ -508,6 +495,7 @@ export default function Home() {
     });
   const ctx = {
     billing,
+    refresh: () => run(refresh),
     owner,
     currency,
     setCurrency,

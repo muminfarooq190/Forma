@@ -1,6 +1,6 @@
 # Forma — B2B CRM and invoicing
 
-Version 0.5 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
+Version 0.6 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
@@ -43,11 +43,20 @@ Run `npm start` in a second terminal and open http://localhost:3000. Use DATABAS
 [Ageing report preview](docs/Ageing.png) · [Example invoice PDF](docs/Invoice.pdf)
 
 1. In **Billing → Branding**, set a business name, accent colour and footer. Only the owner can change these. PDFs use current branding when downloaded. Store a copy externally if you need the original appearance. The embedded Noto Sans font covers Latin text.
-2. In **Billing → Quotes**, create a quote, then set its invoice due date and convert it once before expiry. Quotes have no impact on receivables. Download PDFs for quotes, issued invoices and credit notes. Conversion records a manual decision and does not collect a customer signature.
+2. In **Billing → Quotes**, create a quote and optionally request customer approval. Finance can convert an eligible quote once, through its expiry date. Conversion creates an invoice with the quoted items, discount, tax and currency. Receivables start at conversion. PDFs are available for quotes, issued invoices and credit notes.
 3. Direct invoices and quotes support USD, EUR, GBP, AED, INR, CAD and AUD. Deals remain USD. Dashboard, customer summary and billing figures are filtered by reporting currency, with no FX conversion. Invoice and payment lists show each document in its own currency. The payment list records gross receipts. Net invoiced excludes credits and collected totals exclude unapplied amounts owed back to customers.
 4. In an invoice, select **Repeat monthly**. Choose the first future issue date and payment terms. Each generated invoice copies the original line items, currency, discount and tax. The API checks on startup and every minute, catching up at most 100 documents per run. The original day is restored after short months. **Billing → Recurring** lists active schedules and lets Finance stop future issues. Stopping leaves existing invoices intact.
 5. **Issue credit** reduces the invoice value. When a credit brings that value below funds already received, **Record refund** lets Finance record an external return of funds up to the refundable amount. No payment processor is connected. Credits are gross amount adjustments without itemized tax reversals. The application does not certify statutory compliance.
 6. **Billing → Ageing** groups open balances by days past due in UTC. Due-today items are current. **Reminders** automatically lists unpaid items from their due date. Open draft launches a mail client for review. Mark reviewed suppresses the item for seven days. Settled balances leave the queue. Refresh after a date change or background job. No emails are sent by the service.
+
+### Customer quote approval
+
+1. An owner or Finance member selects **Share quote**. Copy the link while it is visible and send it privately to the customer. **Replace link** immediately invalidates the previous link. **Revoke link** ends access.
+2. Anyone holding the link can review this quote without a Forma account. They can accept or decline, enter their name and confirm once. The name is self-reported. Treat this as a record of intent. [Mobile customer preview](docs/Quote.png)
+3. In **Quotes**, select **Refresh** to see the response, name and time. An active, unanswered request pauses conversion. Revoking a pending request restores manual conversion. Declined quotes stay closed even after revocation. Create a new quote for revised terms.
+4. For an accepted quote, set the invoice due date and select **Convert to invoice**. Conversion closes the link. Links also expire at the end of the quote's validity date in UTC. The owner can review link changes and responses in **Activity**.
+
+Migration 005 adds nullable review fields to existing quotes. Existing quotes keep their conversion status. Forma stores a hash of the link secret and sends the secret from the browser fragment in a JSON request body. The review page shows the current document branding.
 
 ### Upgrade from 0.3
 
@@ -97,7 +106,7 @@ The automated integration scenario covers authorization, cross-workspace writes 
 
 ## AWS staging
 
-The verification workflow starts the production image with PostgreSQL in Docker Compose and exercises customer creation, invoicing, PDF downloads, payment retries and logout through the web endpoint. The optional staging job promotes the same tested image to ECR and Fargate and verifies the running release through HTTPS. [Staging setup and rollback](infra/STAGING.md)
+The verification workflow starts the production image with PostgreSQL in Docker Compose and exercises customer creation, quote approval, invoice conversion, link closure, PDF downloads, payment retries and logout through the web endpoint. The optional staging job promotes the same tested image to ECR and Fargate and verifies the running release through HTTPS. [Staging setup and rollback](infra/STAGING.md)
 
 ## Release boundaries
 

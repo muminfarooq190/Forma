@@ -1,6 +1,18 @@
 export default {
   devIndicators: false,
   experimental: { cpus: 2 },
+  async headers() {
+    return [
+      {
+        source: "/quote",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

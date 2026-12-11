@@ -75,15 +75,32 @@ if (exercise) {
     contact: "Test",
     email: "customer@example.test",
   });
-  const invoice = await create({
-    type: "invoice",
+  const billing = async (body) =>
+    (await request("/api/billing", 201, { cookie, body })).json();
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const quote = await billing({
+    type: "quote",
+    id: randomUUID(),
     client: customer.id,
     currency: "EUR",
     discount: 1000,
     tax: 2000,
-    due: new Date().toISOString().slice(0, 10),
+    due,
     items: [{ description: "Consulting", qty: 2, rate: 2500 }],
   });
+  const { code } = await billing({
+    type: "shareQuote",
+    id: quote.id,
+    review_id: null,
+  });
+  await request("/quote", 200);
+  const review = await request("/api/quote-review", 201, { body: { code } });
+  assert.equal((await review.json()).amounts.total, 5400);
+  await request("/api/quote-review", 201, {
+    body: { code, name: "Test recipient", decision: "Accepted" },
+  });
+  const invoice = await billing({ type: "convert", id: quote.id, due });
+  await request("/api/quote-review", 404, { body: { code } });
   const pdf = await request("/api/documents/invoice/" + invoice.id, 200, {
     cookie,
   });
@@ -112,6 +129,6 @@ if (exercise) {
   await request("/api/logout", 201, { cookie, body: {} });
   await request("/api/workspace", 401, { cookie });
   console.log(
-    "Sign-up, authenticated billing, PDF download, payment replay and sign-out passed.",
+    "Sign-up, quote approval, invoice conversion, link closure, PDF download, payment replay and sign-out passed.",
   );
 }

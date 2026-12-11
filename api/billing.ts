@@ -1,6 +1,11 @@
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from "@nestjs/common";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { audit, authorize, Query } from "./team";
+import { audit, authorize, hash, Query } from "./team";
 type Actor = Parameters<typeof authorize>[0];
 const id = z.string().uuid(),
   amount = z.number().int().positive().max(2_000_000_000);
@@ -43,6 +48,8 @@ export function totals(b: z.infer<typeof document>) {
 }
 const command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("quote"), ...fields, id }),
+  z.object({ type: z.literal("shareQuote"), id, review_id: id.nullable() }),
+  z.object({ type: z.literal("revokeQuote"), id, review_id: id }),
   z.object({ type: z.literal("convert"), id, due: date }),
   z.object({
     type: z.literal("adjust"),
@@ -114,24 +121,55 @@ export async function billing(q: Query, w: Actor, body: unknown) {
       detail = "Q-" + row?.number;
       break;
     }
+    case "shareQuote": {
+      const code = randomBytes(32).toString("hex");
+      [row] = await q(
+        `update quotes set review_digest=$4,review_id=gen_random_uuid()
+         where tenant=$1 and id=$2 and review_id is not distinct from $3::uuid
+           and invoice is null and decision is null and due>=${today}
+         returning id,number,review_id`,
+        [t, b.id, b.review_id, hash(code)],
+      );
+      if (!row)
+        throw new ConflictException(
+          "Quote changed or expired. Refresh the quotes list.",
+        );
+      event = b.review_id ? "Quote link replaced" : "Quote link created";
+      detail = "Q-" + row.number;
+      row.code = code;
+      break;
+    }
+    case "revokeQuote": {
+      [row] = await q(
+        `update quotes set review_digest=null,review_id=null
+         where tenant=$1 and id=$2 and review_id=$3 returning id,number`,
+        [t, b.id, b.review_id],
+      );
+      event = "Quote link revoked";
+      detail = "Q-" + row?.number;
+      break;
+    }
     case "convert": {
       const [quote] = await q(
-        `select id from quotes where tenant=$1 and id=$2 and invoice is null and due>=${today} for update`,
+        `select id,decision,review_id from quotes where tenant=$1 and id=$2 and invoice is null and due>=${today} for update`,
         [t, b.id],
       );
       if (!quote)
         throw new ConflictException(
           "Quote expired, unavailable or already converted",
         );
+      if (quote.decision === "Declined")
+        throw new ConflictException("A declined quote cannot be invoiced");
+      if (quote.review_id && !quote.decision)
+        throw new ConflictException("Awaiting the customer's response");
       [row] = await q(
         "insert into invoices(tenant,client,items,currency,tax,tax_label,discount,total,due) select tenant,client,items,currency,tax,tax_label,discount,total,$3 from quotes where tenant=$1 and id=$2 returning id,number",
         [t, b.id, b.due],
       );
-      await q("update quotes set invoice=$3 where tenant=$1 and id=$2", [
-        t,
-        b.id,
-        row.id,
-      ]);
+      await q(
+        "update quotes set invoice=$3,review_id=null,review_digest=null where tenant=$1 and id=$2",
+        [t, b.id, row.id],
+      );
       event = "Quote converted";
       detail = "INV-" + row.number;
       break;
@@ -214,6 +252,82 @@ export async function billing(q: Query, w: Actor, body: unknown) {
   await audit(q, w, event, row.id, detail);
   return row;
 }
+const code = z.string().regex(/^[a-f0-9]{64}$/);
+const reviewRequest = z.union([
+  z.strictObject({ code }),
+  z.strictObject({
+    code,
+    decision: z.enum(["Accepted", "Declined"]),
+    name: label,
+  }),
+]);
+
+export async function reviewQuote(q: Query, body: unknown) {
+  const parsed = reviewRequest.safeParse(body);
+  if (!parsed.success)
+    throw new BadRequestException("Check the review link, name and response");
+  const request = parsed.data;
+  const answering = "decision" in request;
+  const [quote] = await q(
+    `select v.tenant,v.id,v.number,v.issued::text,v.due::text,v.currency,v.items,v.tax,v.tax_label,
+       v.discount,v.total,v.decision,v.respondent,v.decided_at,c.name as customer,
+       coalesce(w.branding->>'name',w.name) as business,w.branding->>'color' as color,
+       w.branding->>'footer' as footer
+     from quotes v join clients c on c.tenant=v.tenant and c.id=v.client
+     join workspace w on w.id=v.tenant
+     where v.review_digest=$1 and v.invoice is null and v.due>=${today}` +
+      (answering ? " for update of v" : ""),
+    [hash(request.code)],
+  );
+  if (!quote)
+    throw new NotFoundException(
+      "This quote link is unavailable or has expired",
+    );
+  if (answering) {
+    if (quote.decision) {
+      if (
+        quote.decision !== request.decision ||
+        quote.respondent !== request.name
+      )
+        throw new ConflictException(
+          "A response has already been recorded. Reload to see it.",
+        );
+    } else {
+      const [updated] = await q(
+        `update quotes set decision=$3,respondent=$4,decided_at=clock_timestamp()
+         where tenant=$1 and id=$2 returning decision,decided_at`,
+        [quote.tenant, quote.id, request.decision, request.name],
+      );
+      await audit(
+        q,
+        { id: quote.tenant, actor: "Quote recipient", role: "External" },
+        "Quote " + request.decision.toLowerCase(),
+        quote.id,
+        "Q-" + quote.number + " · " + request.name,
+      );
+      Object.assign(quote, updated);
+    }
+  }
+  // Include only the terms and status for this single quote in the public response.
+  return {
+    number: quote.number,
+    business: quote.business,
+    customer: quote.customer,
+    color: quote.color,
+    footer: quote.footer,
+    issued: quote.issued,
+    due: quote.due,
+    items: quote.items,
+    currency: quote.currency,
+    tax: quote.tax,
+    tax_label: quote.tax_label,
+    discount: quote.discount,
+    amounts: totals(quote),
+    decision: quote.decision,
+    decided_at: quote.decided_at,
+  };
+}
+
 // Lock one schedule per transaction. The original anchor prevents month-end drift.
 export async function issueNext(q: Query, asOf: string) {
   const [s] = await q(
@@ -246,7 +360,8 @@ export async function billingData(q: Query, t: string) {
     brand: (await q("select branding from workspace where id=$1", a))[0]
       .branding,
     quotes: await q(
-      "select id,number,client,currency,total,issued::text,due::text,invoice from quotes where tenant=$1 order by number desc",
+      `select id,number,client,currency,total,issued::text,due::text,invoice,
+         review_id,decision,decided_at,respondent from quotes where tenant=$1 order by number desc`,
       a,
     ),
     schedules: await q(
