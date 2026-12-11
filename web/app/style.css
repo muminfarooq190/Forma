@@ -559,6 +559,23 @@ form select {
   margin-top: 25px;
   justify-content: space-between;
 }
+.invoiceAccess {
+  margin-top: 20px;
+  border-top: 1px solid var(--edge);
+  padding-top: 14px;
+}
+.invoiceAccess p {
+  margin: 3px 0;
+  font-size: 13px;
+}
+.invoiceAccess .actions {
+  margin-top: 5px;
+}
+.invoiceAccess .share {
+  margin-top: 8px;
+  padding: 12px;
+  line-height: 1.45;
+}
 [role="alert"] {
   color: #b22535;
 }
@@ -639,6 +656,7 @@ form select {
   nav,
   main,
   button,
+  .invoiceAccess,
   .actions {
     display: none !important;
   }
@@ -977,7 +995,8 @@ nav {
 .quoteRow .entry > span:first-child {
   max-width: min(330px, 100%);
 }
-.quoteRow .revoke {
+.quoteRow .revoke,
+.invoiceAccess .revoke {
   color: #b43252;
 }
 .quoteRow .share {

@@ -41,6 +41,58 @@ export async function documentPdf(
   const [{ branding }] = await q("select branding from workspace where id=$1", [
     w.id,
   ]);
+  return renderDocument(
+    kind,
+    v,
+    w,
+    c,
+    branding,
+    kind === "credit" ? d : undefined,
+  );
+}
+
+type Party = { name: string; email?: string };
+type Branding = { name?: string; color?: string; footer?: string };
+type LineDocument = Parameters<typeof totals>[0] & {
+  number: number;
+  issued: string;
+  due: string;
+  tax_label: string;
+  currency: string;
+  total: number;
+  credits: number;
+  paid: number;
+  refunded: number;
+  balance: number;
+  refundable: number;
+};
+type Credit = {
+  number: number;
+  created: string;
+  amount: number;
+  reason: string;
+};
+
+export function customerInvoicePdf(
+  invoice: LineDocument & Branding & { business: string; customer: string },
+) {
+  return renderDocument(
+    "invoice",
+    invoice,
+    { name: invoice.business },
+    { name: invoice.customer },
+    { color: invoice.color, footer: invoice.footer },
+  );
+}
+
+async function renderDocument(
+  kind: string,
+  v: LineDocument,
+  w: Party,
+  c: Party,
+  branding: Branding,
+  credit?: Credit,
+) {
   const type =
     kind === "quote"
       ? "Quotation"
@@ -48,7 +100,8 @@ export async function documentPdf(
         ? "Invoice"
         : "Credit note";
   const ref =
-    (kind === "quote" ? "Q-" : kind === "invoice" ? "INV-" : "CN-") + d.number;
+    (kind === "quote" ? "Q-" : kind === "invoice" ? "INV-" : "CN-") +
+    (credit?.number ?? v.number);
   const doc = new PDFDocument({
     size: "A4",
     margin: 0,
@@ -90,26 +143,22 @@ export async function documentPdf(
     const title = text(branding.name || w.name, 42, 36, 320, 18, true, ink);
     text(type.toUpperCase(), 375, 38, 178, 14, true, ink, true);
     text(ref, 375, 63, 178, 11, false, muted, true);
-    return Math.max(
-      108,
-      text(w.email, 42, title + 4, 320, 9, false, muted) + 24,
-    );
+    const end = w.email
+      ? text(w.email, 42, title + 4, 320, 9, false, muted)
+      : title;
+    return Math.max(108, end + 24);
   }
   let y = head();
-  if (kind !== "credit") {
-    d.issued = new Date(d.issued).toISOString().slice(0, 10);
-    d.due = new Date(d.due).toISOString().slice(0, 10);
-  }
-  const issued =
-    kind === "credit"
-      ? new Date(d.created).toISOString().slice(0, 10)
-      : d.issued;
+  const issued = new Date(credit?.created ?? v.issued)
+    .toISOString()
+    .slice(0, 10);
+  const due = new Date(v.due).toISOString().slice(0, 10);
   text("BILL TO", 42, y, 250, 9, true, muted);
   text("Issued   " + issued, 330, y, 223, 10, false, ink, true);
   text(
     kind === "credit"
       ? "For INV-" + v.number
-      : (kind === "quote" ? "Valid through   " : "Due   ") + v.due,
+      : (kind === "quote" ? "Valid through   " : "Due   ") + due,
     330,
     y + 20,
     223,
@@ -119,7 +168,8 @@ export async function documentPdf(
     true,
   );
   y = text(c.name, 42, y + 16, 270, 12, true);
-  y = text(c.email, 42, y + 3, 270, 9, false, muted) + 25;
+  if (c.email) y = text(c.email, 42, y + 3, 270, 9, false, muted);
+  y += 25;
   function table() {
     doc.rect(42, y, 511, 28).fill("#f1f2f7");
     text("DESCRIPTION", 52, y + 7, 220, 9, true);
@@ -129,10 +179,9 @@ export async function documentPdf(
     y += 40;
   }
   table();
-  const items =
-    kind === "credit"
-      ? [{ description: d.reason, qty: 1, rate: d.amount }]
-      : v.items;
+  const items = credit
+    ? [{ description: credit.reason, qty: 1, rate: credit.amount }]
+    : v.items;
   for (const line of items) {
     const height =
       doc
@@ -165,7 +214,7 @@ export async function documentPdf(
     text(money(n), 399, y, 144, 10, strong, ink, true);
     y += strong ? 32 : 22;
   }
-  if (kind === "credit") summary("Credit amount", d.amount, true);
+  if (credit) summary("Credit amount", credit.amount, true);
   else {
     const amounts = totals(v);
     summary("Subtotal", amounts.sub);

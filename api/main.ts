@@ -7,7 +7,8 @@ import {
   totals,
   reviewQuote,
 } from "./billing";
-import { documentPdf } from "./documents";
+import { customerInvoicePdf, documentPdf } from "./documents";
+import { customerInvoice } from "./invoice-view";
 import { readCrm, writeCrm } from "./crm";
 import { NestFactory } from "@nestjs/core";
 import {
@@ -125,6 +126,14 @@ const bad = (s: string): never => {
 };
 const limits = new Map<string, number>();
 setInterval(() => limits.clear(), 60000).unref();
+function sendPdf(res: any, result: { ref: string; bytes: Buffer }) {
+  res.set("Content-Type", "application/pdf");
+  res.set(
+    "Content-Disposition",
+    'attachment; filename="' + result.ref + '.pdf"',
+  );
+  res.send(result.bytes);
+}
 @Controller("api")
 class Api {
   @Get("health") async health() {
@@ -222,6 +231,17 @@ class Api {
   @Post("quote-review") async review(@Body() body: unknown) {
     return transaction((run) => reviewQuote(run, body));
   }
+  @Post("invoice-view") async viewInvoice(@Body() body: unknown) {
+    return customerInvoice(q, body);
+  }
+  @Post("invoice-view/pdf") async downloadSharedInvoice(
+    @Body() body: unknown,
+    @Res() res: any,
+  ) {
+    const invoice = await customerInvoice(q, body);
+    res.status(200);
+    sendPdf(res, await customerInvoicePdf(invoice));
+  }
   @Get("documents/:kind/:id") async download(@Req() req: any, @Res() res: any) {
     const result = await documentPdf(
       q,
@@ -229,12 +249,7 @@ class Api {
       req.params.kind,
       req.params.id,
     );
-    res.set("Content-Type", "application/pdf");
-    res.set(
-      "Content-Disposition",
-      'attachment; filename="' + result.ref + '.pdf"',
-    );
-    res.send(result.bytes);
+    sendPdf(res, result);
   }
   @Get("workspace") async data(@Req() req: any) {
     const w = await user(req),

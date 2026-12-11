@@ -1,6 +1,6 @@
 # Forma — B2B CRM and invoicing
 
-Version 0.6 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
+Version 0.7 is a working MVP for a small B2B services team. The Upwork description was unavailable. The workflow, USD sales pipeline, single owner per workspace, and product name are assumptions based on the title.
 
 ![Demo workspace](docs/Overview.png)
 
@@ -58,6 +58,14 @@ Run `npm start` in a second terminal and open http://localhost:3000. Use DATABAS
 
 Migration 005 adds nullable review fields to existing quotes. Existing quotes keep their conversion status. Forma stores a hash of the link secret and sends the secret from the browser fragment in a JSON request body. The review page shows the current document branding.
 
+### Customer invoice access
+
+1. As the owner or a Finance member, open an invoice and select **Share invoice** under **Customer access**. Copy the link while it is visible and send it privately. Each link grants anyone holding it read-only access to one invoice for 30 days. Converted quotes and each recurring invoice need their own link.
+2. The customer can select **Refresh** to see the latest balance, payments, credits and refunds. **Download PDF** checks the link again and generates a copy with the current balance. Both the page and customer PDF omit account emails, billing email fields and internal adjustment notes. Line descriptions and the branding footer are visible to customers. [Customer invoice preview](docs/CustomerInvoice.png)
+3. **Replace link** invalidates the previous link and starts a new 30-day period. **Revoke link** blocks subsequent page requests and PDF downloads. Previously downloaded files and information already displayed stay with the recipient. Owners can review creation, replacement and revocation in **Activity**.
+
+Migration 006 creates the invoice link table. Sharing is opt-in for existing and new invoices. The database stores the secret's SHA-256 hash. The customer page sends the secret from the URL fragment in a JSON request body.
+
 ### Upgrade from 0.3
 
 Back up the database and stop the old API. Start one upgraded process to apply api/billing.sql. Existing invoices default to USD with no discount. Confirm balances and test a PDF before enabling schedules or scaling out. Keep the application working directory at the project root so the font files are available. Do not run older payment handlers against the new ledger.
@@ -85,7 +93,7 @@ The workspace owner opens **Team**, enters a work email, chooses a role and crea
 | --- | --- |
 | Viewer | Read all workspace CRM and financial records, print invoices and export invoice CSV |
 | Sales | Viewer access plus customer creation, deal creation, stage and close-date changes, interaction logging and shared task management |
-| Finance | Viewer access plus quotes, invoicing, payments, credits, refund records, schedules and reminder review |
+| Finance | Viewer access plus quotes, invoicing, customer links, payments, credits, refund records, schedules and reminder review |
 | Owner | All permissions, invitations, member management and activity history |
 
 The API checks current permissions on every write. Refresh open browser tabs after a role change to update controls. Removing a member invalidates all their sessions. Previously loaded or downloaded data cannot be retracted. Owner access cannot be assigned or removed through the Team screen.
@@ -106,7 +114,7 @@ The automated integration scenario covers authorization, cross-workspace writes 
 
 ## AWS staging
 
-The verification workflow starts the production image with PostgreSQL in Docker Compose and exercises customer creation, quote approval, invoice conversion, link closure, PDF downloads, payment retries and logout through the web endpoint. The optional staging job promotes the same tested image to ECR and Fargate and verifies the running release through HTTPS. [Staging setup and rollback](infra/STAGING.md)
+The verification workflow starts the production image with PostgreSQL in Docker Compose and exercises customer creation, quote approval, invoice conversion, shared balances, link revocation, PDF downloads, payment retries and logout through the web endpoint. The optional staging job promotes the same tested image to ECR and Fargate and verifies the running release through HTTPS. [Staging setup and rollback](infra/STAGING.md)
 
 ## Release boundaries
 

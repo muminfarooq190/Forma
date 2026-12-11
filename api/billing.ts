@@ -33,7 +33,9 @@ export const fields = {
     .max(50),
 };
 const document = z.object(fields);
-export function totals(b: z.infer<typeof document>) {
+export function totals(
+  b: Pick<z.infer<typeof document>, "items" | "discount" | "tax">,
+) {
   const sub = b.items.reduce((n, l) => n + l.qty * l.rate, 0);
   if (sub > 2_000_000_000)
     throw new BadRequestException("Subtotal exceeds 20 million");
@@ -50,6 +52,8 @@ const command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("quote"), ...fields, id }),
   z.object({ type: z.literal("shareQuote"), id, review_id: id.nullable() }),
   z.object({ type: z.literal("revokeQuote"), id, review_id: id }),
+  z.object({ type: z.literal("shareInvoice"), id, link_id: id.nullable() }),
+  z.object({ type: z.literal("revokeInvoice"), id, link_id: id }),
   z.object({ type: z.literal("convert"), id, due: date }),
   z.object({
     type: z.literal("adjust"),
@@ -147,6 +151,44 @@ export async function billing(q: Query, w: Actor, body: unknown) {
       );
       event = "Quote link revoked";
       detail = "Q-" + row?.number;
+      break;
+    }
+    case "shareInvoice":
+    case "revokeInvoice": {
+      // Lock the invoice even when no link exists yet. A stale tab must never
+      // replace or revoke a link created by another team member.
+      const [invoice] = await q(
+        "select number from invoices where tenant=$1 and id=$2 for update",
+        [t, b.id],
+      );
+      if (!invoice) throw new ConflictException("Invoice unavailable");
+      const [current] = await q(
+        "select link_id from invoice_links where tenant=$1 and invoice=$2",
+        [t, b.id],
+      );
+      if ((current?.link_id ?? null) !== b.link_id)
+        throw new ConflictException(
+          "Invoice link changed. Refresh the invoice and try again.",
+        );
+      detail = "INV-" + invoice.number;
+      if (b.type === "revokeInvoice") {
+        [row] = await q(
+          "delete from invoice_links where tenant=$1 and invoice=$2 returning invoice as id",
+          [t, b.id],
+        );
+        event = "Invoice link revoked";
+      } else {
+        const secret = randomBytes(32).toString("hex");
+        [row] = await q(
+          `insert into invoice_links(tenant,invoice,digest) values($1,$2,$3)
+           on conflict(tenant,invoice) do update set link_id=excluded.link_id,
+             digest=excluded.digest,expires=excluded.expires
+           returning invoice as id,link_id,expires`,
+          [t, b.id, hash(secret)],
+        );
+        row.code = secret;
+        event = current ? "Invoice link replaced" : "Invoice link created";
+      }
       break;
     }
     case "convert": {
@@ -374,9 +416,11 @@ export async function billingData(q: Query, t: string) {
     ),
     invoices: await q(
       `select v.id,v.number,v.client,v.deal,v.items,v.tax,v.tax_label,v.discount,v.total,v.currency,v.issued::text,v.due::text,v.schedule,
- v.paid,v.credits,v.refunded,v.balance,v.refundable,v.days_late,
+ v.paid,v.credits,v.refunded,v.balance,v.refundable,v.days_late,l.link_id,l.expires as link_expires,
  (v.balance>0 and v.days_late>=0 and (r.reviewed is null or r.reviewed+7<=${today})) as remind
- from billing_ledger v left join reminder_reviews r on r.tenant=v.tenant and r.invoice=v.id where v.tenant=$1 order by v.issued desc,v.number desc`,
+ from billing_ledger v left join reminder_reviews r on r.tenant=v.tenant and r.invoice=v.id
+ left join invoice_links l on l.tenant=v.tenant and l.invoice=v.id
+ where v.tenant=$1 order by v.issued desc,v.number desc`,
       a,
     ),
   };

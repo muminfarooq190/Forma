@@ -10,6 +10,7 @@ const migrations = [
   ["003", "crm.sql"],
   ["004", "billing.sql"],
   ["005", "quote-review.sql"],
+  ["006", "invoice-links.sql"],
 ] as const;
 
 async function applyPending(

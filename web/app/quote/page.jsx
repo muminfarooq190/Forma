@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Check, CircleCheck, CircleX } from "lucide-react";
-import { money, date } from "../format";
+import { money } from "../format";
+import { DocumentPage, DocumentSheet } from "../customer-document";
 import styles from "./quote.module.css";
 
 async function requestQuote(code, answer) {
@@ -56,63 +57,9 @@ function Quote({ code }) {
     ) : (
       <p role="status">Loading quote…</p>
     );
-  const fmt = (n) => money(n, quote.currency);
-  const { sub, discount, tax, total } = quote.amounts;
   const accepting = decision === "Accepted";
   return (
-    <section
-      className={styles.sheet}
-      style={{ borderTopColor: quote.color || "var(--accent)" }}
-    >
-      <header className={styles.heading}>
-        <div>
-          <strong>{quote.business}</strong>
-          <h1>Quote Q-{quote.number}</h1>
-        </div>
-        <div>
-          Issued {date(quote.issued)}
-          <b>Valid through {date(quote.due)} UTC</b>
-        </div>
-      </header>
-      <p>
-        Prepared for <b>{quote.customer}</b>
-      </p>
-      <ul className={styles.lines}>
-        {quote.items.map((item, i) => (
-          <li key={i}>
-            <div>
-              <b>{item.description}</b>
-              <small>
-                {item.qty} × {fmt(item.rate)}
-              </small>
-            </div>
-            <strong>{fmt(item.qty * item.rate)}</strong>
-          </li>
-        ))}
-      </ul>
-      <dl className={styles.amounts}>
-        <div>
-          <dt>Subtotal</dt>
-          <dd>{fmt(sub)}</dd>
-        </div>
-        {quote.discount > 0 && (
-          <div>
-            <dt>Discount ({quote.discount / 100}%)</dt>
-            <dd>−{fmt(discount)}</dd>
-          </div>
-        )}
-        <div>
-          <dt>
-            {quote.tax_label} ({quote.tax / 100}%)
-          </dt>
-          <dd>{fmt(tax)}</dd>
-        </div>
-        <div>
-          <dt>Total ({quote.currency})</dt>
-          <dd>{fmt(total)}</dd>
-        </div>
-      </dl>
-      {quote.footer && <p className={styles.footer}>{quote.footer}</p>}
+    <DocumentSheet record={quote}>
       <div className={styles.response} aria-live="polite">
         {quote.decision ? (
           <div className={styles.receipt} role="status">
@@ -133,7 +80,8 @@ function Quote({ code }) {
           <form onSubmit={respond}>
             <div>
               <h2>
-                {accepting ? "Accept" : "Decline"} this quote for {fmt(total)}?
+                {accepting ? "Accept" : "Decline"} this quote for{" "}
+                {money(quote.amounts.total, quote.currency)}?
               </h2>
               <p>
                 Your response is final. {quote.business} will see your name and
@@ -181,27 +129,10 @@ function Quote({ code }) {
           </div>
         )}
       </div>
-    </section>
+    </DocumentSheet>
   );
 }
 
 export default function QuoteReview() {
-  const [code, setCode] = useState(null);
-  useEffect(() => {
-    const readLink = () => setCode(location.hash.slice(1));
-    readLink();
-    window.addEventListener("hashchange", readLink);
-    return () => window.removeEventListener("hashchange", readLink);
-  }, []);
-  return (
-    <main className={styles.page}>
-      {code === null ? (
-        <p role="status">Loading quote…</p>
-      ) : /^[a-f0-9]{64}$/.test(code) ? (
-        <Quote key={code} code={code} />
-      ) : (
-        <p role="alert">Open the full private link from your quote provider.</p>
-      )}
-    </main>
-  );
+  return <DocumentPage kind="quote" view={Quote} />;
 }

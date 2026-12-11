@@ -101,6 +101,16 @@ if (exercise) {
   });
   const invoice = await billing({ type: "convert", id: quote.id, due });
   await request("/api/quote-review", 404, { body: { code } });
+  const link = await billing({
+    type: "shareInvoice",
+    id: invoice.id,
+    link_id: null,
+  });
+  const access = { body: { code: link.code } };
+  await request("/invoice", 200);
+  const shared = async () =>
+    (await request("/api/invoice-view", 201, access)).json();
+  assert.equal((await shared()).balance, 5400);
   const pdf = await request("/api/documents/invoice/" + invoice.id, 200, {
     cookie,
   });
@@ -126,9 +136,27 @@ if (exercise) {
     ["EUR", 5400, 4000],
   );
   assert.equal(state.payments.length, 1);
+  const current = await shared();
+  assert.equal(current.balance, 4000);
+  assert.equal(current.history.length, 1);
+  const customerPdf = await request("/api/invoice-view/pdf", 200, access);
+  assert.match(customerPdf.headers.get("content-type"), /^application\/pdf/);
+  assert.equal(
+    Buffer.from(await customerPdf.arrayBuffer())
+      .subarray(0, 5)
+      .toString(),
+    "%PDF-",
+  );
+  await billing({
+    type: "revokeInvoice",
+    id: invoice.id,
+    link_id: link.link_id,
+  });
+  await request("/api/invoice-view", 404, access);
+  await request("/api/invoice-view/pdf", 404, access);
   await request("/api/logout", 201, { cookie, body: {} });
   await request("/api/workspace", 401, { cookie });
   console.log(
-    "Sign-up, quote approval, invoice conversion, link closure, PDF download, payment replay and sign-out passed.",
+    "Sign-up, quote approval, invoice conversion, customer balance, PDF downloads, payment replay, link revocation and sign-out passed.",
   );
 }

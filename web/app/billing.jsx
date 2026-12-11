@@ -30,6 +30,73 @@ function pdf(kind, id, label = "Download PDF") {
   );
 }
 const fields = (e) => Object.fromEntries(new FormData(e.currentTarget));
+
+function InvoiceAccess({ invoice, billing, busy, refresh }) {
+  const [link, setLink] = useState(null);
+  const expires = invoice.link_expires && new Date(invoice.link_expires);
+  const active = expires && expires.getTime() > Date.now();
+  const current = active && link?.id === invoice.link_id;
+  const target = { id: invoice.id, link_id: invoice.link_id };
+  function share() {
+    if (
+      active &&
+      !window.confirm(
+        "Replace this invoice link? Anyone using the previous link will lose access.",
+      )
+    )
+      return;
+    billing({ type: "shareInvoice", ...target }, (result) => {
+      setLink({
+        id: result.link_id,
+        url: location.origin + "/invoice#" + result.code,
+      });
+    });
+  }
+  function revoke() {
+    if (
+      window.confirm(
+        "Revoke the customer link to INV-" + invoice.number + " and its PDF?",
+      )
+    )
+      billing({ type: "revokeInvoice", ...target }, () => setLink(null));
+  }
+  return (
+    <div className="invoiceAccess">
+      <header>
+        <strong>Customer access</strong>
+        <button disabled={busy} onClick={refresh} aria-label="Refresh invoice">
+          <RefreshCw size={15} />
+        </button>
+      </header>
+      <p>
+        {active
+          ? "Link expires " + expires.toLocaleString()
+          : expires
+            ? "Link expired " + expires.toLocaleString()
+            : "A private link gives read-only access to this invoice, its payment history and PDF for 30 days."}
+      </p>
+      <div className="actions">
+        <button disabled={busy} onClick={share}>
+          <Link2 size={16} />
+          {active ? "Replace link" : "Share invoice"}
+        </button>
+        {active && (
+          <button className="revoke" disabled={busy} onClick={revoke}>
+            Revoke link
+          </button>
+        )}
+      </div>
+      {current && (
+        <PrivateLink
+          key={link.id}
+          label="Copy this link now. Anyone with it can open this invoice."
+          link={link.url}
+        />
+      )}
+    </div>
+  );
+}
+
 export function InvoiceDetail({ v, ctx }) {
   const { data, client, money, date, day, finance, busy, open, billing } = ctx;
   const [mode, select] = useState("");
@@ -210,6 +277,15 @@ export function InvoiceDetail({ v, ctx }) {
                 : "Confirm refund"}
           </button>
         </form>
+      )}
+      {finance && (
+        <InvoiceAccess
+          key={v.id}
+          invoice={v}
+          billing={billing}
+          busy={busy}
+          refresh={ctx.refresh}
+        />
       )}
     </div>
   );

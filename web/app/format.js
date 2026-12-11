@@ -12,3 +12,10 @@ export const date = (s) =>
     year: "numeric",
     timeZone: "UTC",
   });
+
+export function invoiceStatus(invoice) {
+  if (invoice.refundable) return "Refund due";
+  if (!invoice.balance) return invoice.credits ? "Credited" : "Paid";
+  if (invoice.days_late > 0) return "Overdue";
+  return invoice.paid > invoice.refunded ? "Partial" : "Open";
+}

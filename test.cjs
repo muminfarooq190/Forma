@@ -126,17 +126,26 @@ test("workspace isolation and invoice ledger", async (t) => {
       };
       await call("billing", member, { type: "review", invoice }, 403);
       const share = { type: "shareQuote", id: randomUUID(), review_id: null };
+      const invoiceLink = { type: "shareInvoice", id: invoice, link_id: null };
       await call("billing", member, share, 403);
+      await call("billing", member, invoiceLink, 403);
       await call("crm", member, note);
       await call("action", member, sale);
       await call("action", member, bill, 403);
       await call("action", member, pay, 403);
       await team({ type: "role", id, role: "Viewer" });
       await call("billing", member, share, 403);
+      await call("billing", member, invoiceLink, 403);
       await call("crm", member, note, 403);
       await call("action", member, sale, 403);
       await call("action", member, bill, 403);
       await team({ type: "role", id, role: "Finance" });
+      const access = await call("billing", member, invoiceLink);
+      await call("billing", member, {
+        type: "revokeInvoice",
+        id: invoice,
+        link_id: access.link_id,
+      });
       await call("billing", member, {
         type: "quote",
         id: share.id,
@@ -485,6 +494,145 @@ test("workspace isolation and invoice ledger", async (t) => {
       );
     },
   );
+  await t.test(
+    "invoice links scope access to one live ledger, including the PDF",
+    async () => {
+      const invoice = await action({
+        ...bill,
+        deal: undefined,
+        currency: "EUR",
+        items: [{ description: "Design", qty: 2, rate: 2500 }],
+        tax: 2000,
+        discount: 1000,
+      });
+      const share = { type: "shareInvoice", id: invoice.id, link_id: null };
+      const write = (body, status) => call("billing", a, body, status);
+      const view = (code, status) => call("invoice-view", "", { code }, status);
+      const pdf = (code) =>
+        fetch(base + "invoice-view/pdf", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+      await call("billing", "", share, 401);
+      await call("billing", b, share, 409);
+      await view("bad", 404);
+      const first = await write(share);
+      await write(share, 409);
+      assert.equal((await view(first.code)).balance, 5400);
+      const attempts = await Promise.all(
+        [1, 2].map(() =>
+          fetch(base + "billing", {
+            method: "POST",
+            headers: { cookie: a, "content-type": "application/json" },
+            body: JSON.stringify({ ...share, link_id: first.link_id }),
+          }),
+        ),
+      );
+      assert.deepEqual(attempts.map((r) => r.status).sort(), [201, 409]);
+      const link = await attempts.find((r) => r.ok).json();
+      const { code } = link;
+      const revoke = {
+        type: "revokeInvoice",
+        id: invoice.id,
+        link_id: link.link_id,
+      };
+      await write({ ...revoke, link_id: first.link_id }, 409);
+      await call("billing", b, revoke, 409);
+      await view(first.code, 404);
+      assert.equal((await pdf(first.code)).status, 404);
+      await call("invoice-view", "", { code, id: invoice.id }, 404);
+      await call("quote-review", "", { code }, 404);
+      await view(link.link_id, 404);
+      const state = await call("workspace", a);
+      assert.equal(JSON.stringify(state).includes(code), false);
+      assert.ok(
+        state.activity.some(
+          (row) =>
+            row.event === "Invoice link replaced" && row.subject === invoice.id,
+        ),
+      );
+      assert.equal(
+        state.invoices.find((v) => v.id === invoice.id).link_id,
+        link.link_id,
+      );
+      const payment = {
+        type: "payment",
+        invoice: invoice.id,
+        id: randomUUID(),
+        amount: 4000,
+      };
+      await action(payment);
+      await action(payment);
+      const partial = await view(code);
+      assert.equal(partial.number, invoice.number);
+      assert.equal(partial.currency, "EUR");
+      assert.equal(partial.balance, 1400);
+      assert.equal(partial.history.length, 1);
+      assert.equal(partial.history[0].kind, "Payment");
+      assert.equal(partial.history[0].amount, 4000);
+      const adjustment = {
+        type: "adjust",
+        kind: "Credit",
+        id: randomUUID(),
+        invoice: invoice.id,
+        amount: 2000,
+        reason: "Private reconciliation note",
+      };
+      const credit = await write(adjustment);
+      const credited = await view(code);
+      assert.deepEqual([credited.balance, credited.refundable], [0, 600]);
+      assert.equal(
+        credited.history.find((e) => e.kind === "Credit").number,
+        credit.number,
+      );
+      await write({
+        ...adjustment,
+        kind: "Refund",
+        amount: 600,
+        id: randomUUID(),
+      });
+      const settled = await view(code);
+      assert.deepEqual(
+        [settled.balance, settled.refundable, settled.refunded],
+        [0, 0, 600],
+      );
+      assert.equal(settled.history.length, 3);
+      assert.equal(
+        settled.history.find((e) => e.kind === "Refund").amount,
+        600,
+      );
+      for (const secret of [
+        code,
+        link.link_id,
+        invoice.id,
+        client,
+        payment.id,
+        adjustment.reason,
+        "sam@example.org",
+        state.workspace.email,
+      ]) {
+        assert.equal(JSON.stringify(settled).includes(secret), false);
+      }
+      const document = await pdf(code);
+      assert.equal(document.status, 200);
+      assert.equal(document.headers.get("cache-control"), "no-store");
+      assert.equal(
+        document.headers.get("content-disposition"),
+        'attachment; filename="INV-' + invoice.number + '.pdf"',
+      );
+      assert.equal(
+        Buffer.from(await document.arrayBuffer())
+          .subarray(0, 5)
+          .toString(),
+        "%PDF-",
+      );
+      await write(revoke);
+      await view(code, 404);
+      assert.equal((await pdf(code)).status, 404);
+      assert.equal((await view((await write(share)).code)).refunded, 600);
+    },
+  );
   await call("logout", a, {});
   await call("workspace", a, undefined, 401);
 });
@@ -508,7 +656,7 @@ test("upgrade preserves existing owners, sessions and quotes on repeated startup
     );
     assert.deepEqual(
       recorded.rows.map((r) => r.version),
-      ["001", "002", "003", "004", "005"],
+      ["001", "002", "003", "004", "005", "006"],
     );
     await migrate(db);
     assert.deepEqual(
@@ -546,6 +694,24 @@ test("upgrade preserves existing owners, sessions and quotes on repeated startup
       reviewQuote(run, { code, name: "Pat", decision: "Accepted" }),
       /expired/,
     );
+    const { customerInvoice } = require("./dist/invoice-view");
+    const [invoice] =
+      await run(`insert into invoices(tenant,client,items,tax,total,due)
+      select tenant,client,items,tax,total,due from quotes returning id`);
+    const shared = await billing(run, owner, {
+      type: "shareInvoice",
+      id: invoice.id,
+      link_id: null,
+    });
+    const read = () => customerInvoice(run, { code: shared.code });
+    assert.equal((await read()).balance, 500);
+    const [stored] = await run(
+      "select digest,expires > now()+interval '719 hours' and expires <= now()+interval '720 hours' as valid from invoice_links",
+    );
+    assert.equal(stored.valid, true);
+    assert.equal(stored.digest, require("./dist/team").hash(shared.code));
+    await run("update invoice_links set expires=now()");
+    await assert.rejects(read(), /expired/);
   } finally {
     await db.close();
   }
@@ -683,7 +849,7 @@ test(
             "select count(*)::int as n from forma_migrations",
           )
         ).rows[0].n,
-        5,
+        6,
       );
       await replicas.query(
         "update forma_migrations set checksum='changed' where version='002'",

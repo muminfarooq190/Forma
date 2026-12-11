@@ -1,5 +1,5 @@
 "use client";
-import { money, date } from "./format";
+import { money, date, invoiceStatus } from "./format";
 import { Billing, InvoiceDetail, Currency } from "./billing";
 import { Customers, Tasks, Board } from "./crm";
 import { Team, Activity } from "./team";
@@ -459,17 +459,7 @@ export default function Home() {
       net,
       received: v.paid,
       paid,
-      status: v.refundable
-        ? "Refund due"
-        : !v.balance
-          ? v.credits
-            ? "Credited"
-            : "Paid"
-          : v.days_late > 0
-            ? "Overdue"
-            : paid
-              ? "Partial"
-              : "Open",
+      status: invoiceStatus(v),
     };
   });
   const reported = invoices.filter((v) => v.currency === currency);

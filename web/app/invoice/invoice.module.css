@@ -1,0 +1,61 @@
+.balance,
+.history li,
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.balance {
+  padding: 20px;
+  border-radius: 12px;
+  background: #f5f4fd;
+  flex-wrap: wrap;
+}
+.balance div {
+  color: #595f76;
+  font-size: 13px;
+}
+.balance strong {
+  display: block;
+  margin-top: 4px;
+  color: #20243b;
+  font-weight: 700;
+  font-size: clamp(24px, 5vw, 32px);
+  letter-spacing: -1px;
+}
+.balance > span {
+  font-size: 12px;
+  background: white;
+}
+.history {
+  border-top: 1px solid var(--edge);
+  padding-top: 20px;
+}
+.history ul {
+  margin: 12px 0 0;
+  padding: 0;
+}
+.history li {
+  padding: 10px 0;
+  break-inside: avoid;
+}
+.history small {
+  display: block;
+  margin-top: 4px;
+}
+.history b {
+  text-align: right;
+  max-width: 50%;
+}
+.controls {
+  border-top: 1px solid var(--edge);
+  margin-top: 18px;
+  padding-top: 22px;
+  flex-wrap: wrap;
+}
+@media print {
+  .controls {
+    display: none;
+  }
+}

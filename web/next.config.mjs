@@ -4,7 +4,7 @@ export default {
   async headers() {
     return [
       {
-        source: "/quote",
+        source: "/:document(quote|invoice)",
         headers: [
           { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
           { key: "Referrer-Policy", value: "no-referrer" },
